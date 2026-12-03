@@ -38,7 +38,7 @@ The `mcp-foundation` milestone delivers the core infrastructure required to host
 
 ### 2.1 External AI Client Request Flow (`POST /mcp`)
 ```
-External AI Client (Claude, ChatGPT, Cursor)
+External AI Client (chat app, coding agent, editor)
        │
        ▼
    POST /mcp (Header: Authorization: Bearer spa_mcp_..., MCP-Protocol-Version: 2026-07-28)
@@ -146,4 +146,4 @@ The foundation supports static bearer tokens only. OAuth discovery is intentiona
 | Authorization server metadata | Not registered | `GET /.well-known/oauth-authorization-server` advertising `code_challenge_methods_supported: ["S256"]` (RFC 8414) |
 | Token audience | Static tokens only | Reject access tokens whose audience is not the MCP resource URI (RFC 8707) |
 
-Verification for that phase: an unauthenticated `POST /mcp` returns `401` with `resource_metadata`; following it reaches valid protected-resource and authorization-server metadata; ChatGPT and Claude connectors complete OAuth end to end.
+Verification for that phase: an unauthenticated `POST /mcp` returns `401` with `resource_metadata`; following it reaches valid protected-resource and authorization-server metadata; cloud chat-app connectors complete OAuth end to end.

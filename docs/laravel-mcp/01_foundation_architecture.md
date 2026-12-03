@@ -39,7 +39,7 @@ Mcp-Name: list_product_performance
     },
     "_meta": {
       "clientInfo": {
-        "name": "Claude Desktop",
+        "name": "Example Desktop Client",
         "version": "1.0.0"
       }
     }
@@ -195,7 +195,7 @@ Incoming Client Request (Authorization: Bearer <secret>)
 
 ## 4. Static Token Mechanics (`mcp_tokens`)
 
-Static tokens allow headless integrations (Cursor, VS Code, custom AI scripts, Claude request headers):
+Static tokens allow headless integrations (code editors, custom AI scripts, clients that send a fixed request header):
 1. **Token Format:** `spa_mcp_` + 43 characters of cryptographically secure random base62 characters (≥ 256 bits of entropy). The distinct `spa_mcp_` prefix enables automated token-scanning / secret-scanning detection.
 2. **One-Time Display:** The plaintext token is generated and returned to the merchant in Shopify Admin exactly once. It is never persisted in plaintext, never logged, and cannot be retrieved again.
 3. **Storage:** Only the SHA-256 hex digest (`CHAR(64)`) is stored in the database (`token_hash`) with a unique index. Token lookups hash the incoming bearer token and perform exact index lookups, preventing secret timing attacks.
@@ -229,4 +229,4 @@ When a business rule fails (e.g. date range exceeds imported history, plan tier 
   "isError": true
 }
 ```
-* **Why `isError: true` rather than HTTP 400/500:** Returning `isError: true` with structured natural language allows LLMs (Claude, ChatGPT) to read the remediation instructions, adjust their tool arguments automatically, and retry successfully without crashing the conversation loop.
+* **Why `isError: true` rather than HTTP 400/500:** Returning `isError: true` with structured natural language allows LLM clients to read the remediation instructions, adjust their tool arguments automatically, and retry successfully without crashing the conversation loop.

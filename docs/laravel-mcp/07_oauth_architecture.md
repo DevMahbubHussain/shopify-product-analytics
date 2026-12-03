@@ -56,6 +56,17 @@ Laravel never asks for a password and never trusts a shop domain typed into a fo
 
 The handle is the path segment after `/apps/` in the app's Admin URL, for example `admin.shopify.com/store/{store}/apps/product-analytics-19/app`.
 
+### 3.1.1 Public URLs behind a proxy or tunnel
+
+Discovery documents, endpoint URLs and the issuer are built from the request (`url()`, `route()` inside `laravel/mcp`), so the scheme and host Laravel sees must be the public ones.
+
+| Setting | Effect |
+|---|---|
+| `TRUSTED_PROXIES` (`config/trustedproxy.php`, read by Laravel's global `TrustProxies` middleware) | Unset or empty: no proxy trusted, `X-Forwarded-*` ignored. `*`: any caller trusted (local tunnels only). Comma-separated addresses: only those callers. Production lists the load balancer's addresses |
+| `APP_URL` starting with `https://` | `AppServiceProvider::boot()` calls `URL::forceHttps(true)`, so every generated URL is `https` even when the proxy or tunnel does not send `X-Forwarded-Proto`. An `http` `APP_URL` leaves the request scheme unchanged |
+
+Testing with a cloud-connected client needs a public https address: set `APP_URL` and `MCP_PUBLIC_URL` to it and add the client's callback origin to `MCP_OAUTH_REDIRECT_DOMAINS`. `phpunit.xml` pins `APP_URL`, `MCP_PUBLIC_URL`, `MCP_OAUTH_REDIRECT_DOMAINS` and `TRUSTED_PROXIES` (`force="true"`), so these local changes never reach the test suite.
+
 ### 3.2 Passport (`AppServiceProvider`)
 
 | Setting | Value | Where |
@@ -129,6 +140,8 @@ No other `oauth/*` route exists: Passport's device-code, token-refresh-by-sessio
 - Loopback (`http://localhost`, `127.0.0.1`, `[::1]`) is accepted only when a localhost entry is listed.
 - URIs with embedded credentials are refused.
 - Refusals answer `400 {"error":"invalid_redirect_uri"}`.
+
+Callbacks observed in live tests (2026-12-03): a coding agent registered a loopback URI on an ephemeral port (`http://127.0.0.1:<port>/callback/<id>`), accepted through the `http://localhost` entry; a cloud chat app registered `https://<its domain>/connector/oauth/<per-connector id>`, accepted through its origin prefix. Allow-listing the origin covers the per-connector path.
 
 The client name is self-asserted. It is cleaned when the authorization request is stored (§7.1) and must never be the only identity shown to the merchant: the consent screen also shows the redirect host.
 
@@ -503,7 +516,9 @@ Listeners are registered only by event auto-discovery. `EventListenerRegistratio
 
 | Suite | Covers |
 |---|---|
-| `tests/Feature/Mcp/OAuth/OAuthAuthorizeControllerTest.php` | Pending storage, encryption, PKCE, resource, error redirects with `state`/`iss`, browser binding, store form normalization and uniform redirect, client-name cleaning |
+| `tests/Feature/Mcp/OAuth/OAuthAuthorizeControllerTest.php` | Pending storage, encryption, PKCE, resource (missing defaults to `public_url`; empty, wrong, array refused), error redirects with `state`/`iss`, browser binding, store form normalization and uniform redirect, Shopify-address wording, display-name message, remembered-store cookie, client-name cleaning |
+| `tests/Feature/Infrastructure/TrustedProxiesTest.php` | Default trusts none; forwarded headers ignored untrusted; `*` gives https tunnel URLs in both discovery documents; listed addresses only |
+| `tests/Feature/Infrastructure/HttpsUrlSchemeTest.php` | `http` `APP_URL` keeps the request scheme; `https` `APP_URL` gives https issuer, endpoints and resource without forwarded headers |
 | `tests/Feature/Mcp/OAuth/McpOAuthConfigTest.php` | Config keys, Host-header independence, app handle, fail-closed handle, registration allow-list |
 | `tests/Feature/Mcp/OAuth/OAuthRoutesTest.php` | Exact `oauth/*` route list, `passport.token`, throttling, `429` after limits |
 | `tests/Feature/Mcp/OAuth/OAuthTokenAudienceTest.php` | Real RS256 tokens: grant by `sub`, refresh, eight rejection cases, infrastructure errors not masked, `resource_metadata` URL |
@@ -521,9 +536,13 @@ Listeners are registered only by event auto-discovery. `EventListenerRegistratio
 | `tests/Feature/Mcp/OAuth/McpOAuthLifecycleTest.php` | Uninstall revokes at `uninstalled_at`; duplicate event; reinstall; purge through `TenantPurgeService` |
 | `tests/Feature/Performance/McpOAuthRevocationBenchmarkTest.php` | 200 noise shops (~10,000 grants, 30,000 tokens): constant statements 1 vs 500 grants; every revoke/purge statement and the listing on indexes with the natural planner; listing p50 1.6 ms / p95 1.9 ms; typical-shop revoke p50 2.0 ms / p95 2.7 ms; 500-grant revoke p95 < 250 ms (measured ~48 ms); heap delta < 2 MB |
 
-Backend suite on 2026-12-03: 794 passed.
+Backend suite on 2026-12-03: 808 passed.
 
 A live run over HTTP against the development server (register → authorize → signed approve → complete → `/oauth/token` → `/mcp tools/list`) returned `201, 200, 200, 302, 200, 200`; completing without the cookie or with a wrong token returned `403`, and a replay returned `410`.
+
+Live clients (2026-12-03):
+- A coding agent on the same machine: register (loopback callback) → store page → Admin consent → Allow → token → tool calls.
+- A cloud chat app through a public https tunnel: discovery (it also probes `/.well-known/openid-configuration`, which answers 404, and repeats discovery several times) → registration → store page → Admin consent → Allow → completion → `/oauth/token` → `server/discover`, `tools/list` and a `tools/call` recorded as `success` in the audit trail.
 
 ---
 

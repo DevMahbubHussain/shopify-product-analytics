@@ -6,7 +6,7 @@ This document details the architecture, design principles, protocol contracts, s
 
 ## 1. Architectural Philosophy & Design Principles
 
-The Model Context Protocol tool layer provides autonomous AI agents (such as Claude Desktop, ChatGPT, and custom LLM orchestrators) with direct access to precomputed multi-tenant product analytics.
+The Model Context Protocol tool layer provides autonomous AI agents (desktop and web chat apps, coding agents, and custom LLM orchestrators) with direct access to precomputed multi-tenant product analytics.
 
 ```
 +-----------------------------------------------------------------------------------+
