@@ -8,6 +8,7 @@ use App\Enums\Platform;
 use App\Jobs\TouchMcpTokenLastUsed;
 use App\Mcp\Support\McpPrincipal;
 use App\Mcp\Support\McpTokenService;
+use App\Models\McpOAuthGrant;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Http\JsonResponse;
@@ -16,6 +17,11 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
+use Laravel\Mcp\Server\Registrar;
+use Laravel\Passport\Token;
+use League\OAuth2\Server\Exception\OAuthServerException;
+use League\OAuth2\Server\ResourceServer;
+use Symfony\Bridge\PsrHttpMessage\Factory\PsrHttpFactory;
 use Symfony\Component\HttpFoundation\Response;
 
 final class AuthenticateMcp
@@ -46,15 +52,23 @@ final class AuthenticateMcp
             return $this->unauthorized($request, 'Empty Bearer token provided.');
         }
 
-        // Fast-fail: Reject tokens without valid prefix before hitting database
-        if (! Str::startsWith($plaintextToken, 'spa_mcp_')) {
-            return $this->unauthorized($request, 'The access token is invalid, expired, or revoked.');
+        // Branch 1: Static API Bearer Token
+        if (Str::startsWith($plaintextToken, 'spa_mcp_')) {
+            return $this->handleStaticToken($request, $next, $plaintextToken);
         }
 
+        // Branch 2: OAuth 2.1 Access Token
+        return $this->handleOAuthToken($request, $next);
+    }
+
+    private function handleStaticToken(Request $request, Closure $next, string $plaintextToken): Response
+    {
         $tokenHash = $this->tokenService->hash($plaintextToken);
         $cacheKey = 'mcp:principal:'.$tokenHash;
 
-        /** @var array{shop_id: string, platform: string, staff_ref: string, connection_id: string, connection_type: string, expires_at: string|null}|null $cached */
+        /**
+         * @var array{shop_id: string, platform: string, staff_ref: string, connection_id: string, connection_type: string, expires_at: string|null}|null $cached
+         */
         $cached = Cache::store('redis')->get($cacheKey);
 
         if ($cached !== null) {
@@ -100,7 +114,6 @@ final class AuthenticateMcp
                 return $this->unauthorized($request, 'The access token is invalid, expired, or revoked.');
             }
 
-            // Cap cache TTL at remaining seconds until token expiration
             $ttl = self::CACHE_TTL_SECONDS;
             if ($principal->expiresAt !== null) {
                 $secondsRemaining = (int) CarbonImmutable::now()->diffInSeconds($principal->expiresAt, false);
@@ -125,6 +138,57 @@ final class AuthenticateMcp
         }
 
         $this->recordLastUsedDebounced($principal->connectionId);
+
+        $request->attributes->set('mcp_principal', $principal);
+        $request->setUserResolver(static fn (): McpPrincipal => $principal);
+        Context::add('mcp_shop_id', $principal->shopId);
+
+        return $next($request);
+    }
+
+    private function handleOAuthToken(Request $request, Closure $next): Response
+    {
+        try {
+            $validated = app(ResourceServer::class)->validateAuthenticatedRequest(
+                (new PsrHttpFactory)->createRequest($request)
+            );
+        } catch (OAuthServerException) {
+            return $this->unauthorized($request, 'The OAuth access token is invalid, expired, or revoked.');
+        }
+
+        $grantId = $validated->getAttribute('oauth_user_id');
+        $clientId = $validated->getAttribute('oauth_client_id');
+        $scopes = $validated->getAttribute('oauth_scopes');
+
+        if (! is_string($grantId) || ! Str::isUuid($grantId)
+            || ! is_array($scopes) || ! in_array(Registrar::OAUTH_SCOPE, $scopes, true)) {
+            return $this->unauthorized($request, 'The OAuth access token is invalid, expired, or revoked.');
+        }
+
+        $grant = McpOAuthGrant::query()->whereKey($grantId)->active()->with('shop')->first();
+
+        if ($grant === null
+            || ! hash_equals($grant->client_id, (string) $clientId)
+            || $grant->resource !== rtrim((string) config('mcp.public_url'), '/')) {
+            return $this->unauthorized($request, 'The OAuth grant is invalid or revoked.');
+        }
+
+        $shop = $grant->shop;
+
+        if ($shop === null) {
+            return $this->unauthorized($request, 'Associated store tenant could not be resolved.');
+        }
+
+        $passportToken = Token::query()->whereKey((string) $validated->getAttribute('oauth_access_token_id'))->first(['id', 'expires_at']);
+
+        $principal = new McpPrincipal(
+            shopId: $grant->shop_id,
+            platform: $shop->platform,
+            staffRef: $grant->created_by_staff_ref,
+            connectionId: $grant->id,
+            connectionType: 'oauth',
+            expiresAt: $passportToken?->expires_at !== null ? CarbonImmutable::instance($passportToken->expires_at) : null,
+        );
 
         $request->attributes->set('mcp_principal', $principal);
         $request->setUserResolver(static fn (): McpPrincipal => $principal);
@@ -166,6 +230,10 @@ final class AuthenticateMcp
 
         RateLimiter::hit($ipKey, self::FAILED_DECAY_SECONDS);
 
+        $resourceMetadataUrl = app('router')->has('mcp.oauth.protected-resource.nested')
+            ? route('mcp.oauth.protected-resource.nested', ['path' => $request->path()])
+            : url('/.well-known/oauth-protected-resource');
+
         return new JsonResponse(
             data: [
                 'error' => 'invalid_token',
@@ -173,7 +241,11 @@ final class AuthenticateMcp
             ],
             status: Response::HTTP_UNAUTHORIZED,
             headers: [
-                'WWW-Authenticate' => sprintf('Bearer error="invalid_token", error_description="%s"', addslashes($message)),
+                'WWW-Authenticate' => sprintf(
+                    'Bearer realm="mcp", error="invalid_token", error_description="%s", resource_metadata="%s"',
+                    addslashes($message),
+                    $resourceMetadataUrl
+                ),
             ],
         );
     }

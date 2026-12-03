@@ -1,0 +1,135 @@
+# MCP Phase 5 (OAuth + Evals) — Progress & Resume Point
+
+Working notes for branch `mcp-oauth-evals` (cut from `ai-mcp-base`). Last updated 2026-12-03.
+**Steps 16–35 done 2026-12-03 (suite 752 passed; live end-to-end flow verified; doc 07 current). Next: revocation (grants in connections, revoke grant + Passport tokens, consent withdrawal / TenantDeactivated / TenantPurgeRequested), then the gateway consent screen.**
+
+---
+
+## 1. Where Phase 5 Sits
+
+MCP PRD §16 delivery plan: phases 1–4 are merged into `ai-mcp-base` (foundation, tools, resources/prompts/ops, Polaris UI incl. prompt library, commit `53a9bd2`). Phase 5 = Passport + `Mcp::oauthRoutes()`, embedded consent route, pending authorizations, OAuth end to end, eval suite (PRD §6 Journey 2, §15.4).
+
+## 2. State of the Branch at Hand-off
+
+- Backend suite: **580 passed, 0 failed** at the 2026-11-25 hand-off. OAuth + MCP migration subset on 2026-12-03: **62 passed** (223 assertions).
+- Uncommitted. Nothing pushed.
+- Dev database has: 5 Passport migrations, `mcp_oauth_grants` (+ `051941` alter), `000024` pending authorizations, `051942` Passport `user_id` → uuid.
+
+### Kept from the earlier (pre-review) OAuth attempt
+- `laravel/passport ^13`, `laravel/ai ^1` in `composer.json` / `composer.lock`
+- 5 Passport migrations (`2026_11_25_051935` … `051939`) and `2026_11_25_051940_create_mcp_oauth_grants_table.php`
+- `routes/ai.php`: `Mcp::oauthRoutes()` (discovery documents + client registration only)
+- `AuthenticateMcp`: `resource_metadata` in the 401 `WWW-Authenticate` header
+- `tests/Feature/Mcp/OAuth/OAuthDiscoveryTest.php`
+- `docs/laravel-mcp/07_oauth_architecture.md`, `08_ai_evals_architecture.md` (to be rewritten at the end; currently name third-party clients, which C3 forbids)
+
+## 3. Completed Steps
+
+### Part A — made the earlier attempt safe
+| Step | File | Result |
+|---|---|---|
+| 1 | `tests/Feature/Mcp/OAuth/OAuthTokenAudienceTest.php` | Test proving `Bearer oauth_<token id>` was accepted (got 200) |
+| 2 | `app/Http/Middleware/AuthenticateMcp.php` | `oauth_` shortcut removed; non-static bearers accepted only via `ResourceServer::validateAuthenticatedRequest()` |
+| 3 | `app/Http/Controllers/Internal/McpOAuthApprovalController.php` | Deleted (minted codes outside Passport, no PKCE, fake staff id, no route) |
+| 4 | `tests/Feature/Internal/McpOAuthApprovalApiTest.php` | Deleted (tested the removed design) |
+| 5 | `app/Models/McpOAuthGrant.php` | Pint formatting only |
+
+Deleted files were backed up to the session scratchpad (`…/scratchpad/removed/`), which may already be cleared.
+
+### Part B — PRD Journey 2, done so far
+| Step | File | Result |
+|---|---|---|
+| 6 | `tests/Feature/Database/McpOAuthPendingAuthorizationsMigrationTest.php` | 13 schema tests |
+| 7 | `database/migrations/2026_11_25_000024_create_mcp_oauth_pending_authorizations_table.php` | Table + status CHECK + `(status, expires_at)` index; migrate → rollback → migrate verified |
+| 7b | same test file | `ksort` before strict compare (Postgres returns columns in any order) |
+| 8 | `tests/Feature/Mcp/OAuth/McpOAuthPendingAuthorizationModelTest.php` | 7 model tests |
+| 9 | `app/Enums/OAuthPendingStatus.php` | `pending`, `approved`, `denied`, `completed` (matches CHECK) |
+| 10 | `app/Models/McpOAuthPendingAuthorization.php` | Encrypted `auth_request`, enum status (default pending), `isExpired()` (≥ boundary), `isPendingAndValid()`, `awaitingApproval()` scope, `shop()` |
+| 11 | `tests/Feature/Database/McpOAuthGrantsMigrationTest.php` | 8 schema tests: `oauth_access_token_id` nullable + no unique; `resource`; `pending_authorization_id`; FK cascade; `(shop_id, revoked_at)` index |
+| 12 | `database/migrations/2026_11_25_051941_alter_mcp_oauth_grants_for_grant_identity.php` | Alter migration (named `051941`, not the planned `000025`) |
+| 13 | `app/Models/McpOAuthGrant.php` | `resource`, `pending_authorization_id`, `pendingAuthorization()` |
+| 13a | `tests/Feature/Database/PassportUserIdUuidMigrationTest.php` | Unplanned step: 3 tests (uuid type, nullability, indexes kept) |
+| 13b | `database/migrations/2026_11_25_051942_alter_passport_user_ids_to_uuid.php` | `oauth_auth_codes`, `oauth_access_tokens`, `oauth_device_codes` `user_id` → uuid (grant id is the OAuth user id) |
+| 14 | `tests/Feature/Mcp/OAuth/OAuthAuthorizeControllerTest.php` | 7 tests: pending stored encrypted, PKCE S256, RFC 8707 resource, unknown client/redirect, admin approval URL, inactive shop, expired pending |
+| 15 | `app/Http/Controllers/Mcp/OAuthAuthorizeController.php` + `routes/ai.php` | `GET/POST /oauth/authorize` (route names `passport.authorizations.authorize/approve`) |
+
+## 4. Review Findings (2026-12-03) — fix before Step 16
+
+Fix in order: all High, then Medium, then Low. Each fix is still one file per step.
+
+### High — done 2026-12-03 (suite 638 passed; Pint clean; migrate → rollback → migrate verified)
+| # | Finding | Fix |
+|---|---|---|
+| H1 | No Passport configuration: default token lifetime is 1 year | **Done.** `AppServiceProvider::boot()`: access 1h, refresh 30d. Auth codes already 10 min (hard-coded `PT10M`, `PassportServiceProvider.php:194`). Test: `PassportLifetimesTest` |
+| H2 | Authorization session swap: attacker starts a flow with a legitimate client and sends the merchant the admin link; approval delivers the code to the attacker's client session | **Done (bind side).** `051944` adds `browser_binding_hash char(64) null`; `show()` sets `mcp_oauth_browser` cookie (64 alnum, HttpOnly, SameSite=Lax, path `/oauth`, 10 min, Secure on https/production, reused across concurrent flows) and stores SHA-256 only; `matchesBrowserBinding()` fails closed on null. **Step 19 must call it** before issuing the code |
+| H3 | `config/mcp.php` lacked `public_url`, `authorization_server`, `redirect_domains`, `shopify_app_handle`. Resource check fell back to Host-derived `url('/mcp')`; handle defaulted to unverified `product-analytics`. (Correction: `redirect_domains` was not empty — `laravel/mcp` merges its default `['*']`, so DCR accepted any redirect host) | **Done.** Keys added (`MCP_PUBLIC_URL` default `APP_URL/mcp`, `MCP_AUTHORIZATION_SERVER`, `MCP_OAUTH_REDIRECT_DOMAINS` default empty (deny all), `MCP_OAUTH_CUSTOM_SCHEMES`, `SHOPIFY_APP_HANDLE`); controller fails closed when `public_url`/handle missing. Local handle `product-analytics-19` (from the Admin URL). Redirect allow-list decided: placeholder `https://connector.example,http://localhost` locally; **real client callback hosts must be set before production**. Test: `McpOAuthConfigTest` |
+| H4 | Middleware found grant by `oauth_access_token_id`; refresh issues a new token id → 401 after first refresh | **Done (Steps 20–21 pulled forward).** Grant resolved by `oauth_user_id` (uuid); requires `mcp:use` scope, active grant, token client = grant client, grant resource = `mcp.public_url`. Tests mint real RS256 tokens with Passport keys (8 rejection cases + refresh case) |
+| H6 | Approval URL lacked the `/app` prefix: Admin loads `application_url` + path after the handle, and gateway routes live under `/app/…` → merchant would get 404 | **Done.** `https://admin.shopify.com/store/{store}/apps/{handle}/app/mcp/authorize?request={id}`. PRD §6 Journey 2 step 4 (local, gitignored) still shows the old path |
+| H5 | Approve/complete race can create two grants per pending | **DB half done:** `051943` unique `mcp_oauth_grants_pending_authorization_unique`. **Open:** conditional `WHERE status = 'pending'` transition (or `lockForUpdate`) in Steps 16–19 |
+
+### Medium — done 2026-12-03 (suite 672 passed; Pint clean)
+| # | Finding | Fix |
+|---|---|---|
+| M1 | `GET /oauth/authorize` writes a row per call, unthrottled; no prune of expired pending rows; `/oauth/register` unthrottled (PRD §12.5) | **Done.** Named limiter `mcp-oauth` (`AppServiceProvider`): register 10/min, authorize (GET+POST) 30/min, other OAuth/discovery 60/min, per IP. `McpOAuthPendingAuthorization` is `MassPrunable` (expired > 24h ago); daily `model:prune` in `routes/console.php`. Tests: `OAuthRoutesTest`, model test, `ScheduledPruningTest` |
+| M2 | Passport's own `DELETE oauth/authorize`, `oauth/device/*`, `oauth/token/refresh` still registered; our GET route wins only by registration order | **Done.** `Passport::ignoreRoutes()` in `AppServiceProvider::register()`; `POST /oauth/token` re-registered as `passport.token` (Passport `AccessTokenController@issueToken`). Only `GET/POST oauth/authorize`, `POST oauth/register`, `POST oauth/token` remain (device route → 404) |
+| M3 | `(string) $request->query('resource')` with `resource[]=x` → array-to-string 500 | **Done.** `is_string` guard; array resource → `invalid_target` redirect |
+| M4 | Shop domain normalization misses `https://x.myshopify.com/`, `admin.shopify.com/store/x` | **Done.** `App\Support\ShopifyStoreDomain::fromInput()` accepts slug, myshopify domain/URL, trailing dot, `admin.shopify.com/store/{slug}`; rejects custom domains, look-alikes, credentials, bad characters, > 63 chars. Unit test: `tests/Unit/Mcp/ShopifyStoreDomainTest.php` |
+| M5 | Failed `submit()` redirects back to GET → new pending row each attempt, old one orphaned, errors never rendered | **Done.** Malformed input re-renders the same pending request (422, escaped value + error); JSON clients get 422 validation errors; no new pending row |
+| M6 | "Store not found" reveals installed shops | **Done.** Every well-formed store gets the same Admin redirect; no shop lookup in `submit()` |
+| M7 | PKCE / `invalid_target` errors return JSON 400 after redirect URI is already validated | **Done** for our own checks (non-S256 PKCE → `invalid_request`, resource → `invalid_target`) with `state` and `iss` (`mcp.authorization_server` ?? `url('/')`, same as discovery issuer). League's own errors without a redirect (e.g. missing `code_challenge` for public clients) stay 400 JSON — League decides when the redirect URI is trusted |
+
+### Low / conventions — done 2026-12-03 (suite 697 passed; Pint clean; migrate → rollback → migrate verified)
+| # | Finding | Fix |
+|---|---|---|
+| L1 | OAuth branch catches every `Throwable` (DB outage → 401); no `mcp:use` scope check; no token client = grant client check; 3 queries per request, no cache | **Done.** Only `OAuthServerException` → 401; any other failure (e.g. database outage) surfaces as an error. Scope/client checks landed with H4. No principal cache for OAuth on purpose (PRD: revocation effective on next request); 3 indexed queries per request |
+| L2 | `unauthorized()` builds root `resource_metadata` URL (resource `http://host`, not `/mcp`); runtime header is overwritten to `…/oauth-protected-resource/mcp` elsewhere | **Done.** `unauthorized()` uses the same nested URL as `laravel/mcp` (`/.well-known/oauth-protected-resource/{path}`). On `/mcp` the package's `AddWwwAuthenticateHeader` still replaces the header and drops `error="invalid_token"` (accepted; package behavior) |
+| L3 | Published Passport migrations lack `declare(strict_types=1)`; `expires_at` is `dateTime`, not `timestampTz(6)` | **Done.** `declare(strict_types=1)` added to the 5 published Passport migrations; `051946` converts all 10 Passport timestamp columns to `timestamptz(6)` (`USING … AT TIME ZONE 'UTC'`, reversible) |
+| L4 | `051941` adds `resource NOT NULL` without default (fails on non-empty table); its `down()` fails with null token ids; `051942` `down()` zeroes `user_id`; no index on `oauth_access_token_id` | **Done.** `051941` now adds `resource` nullable, backfills `mcp.public_url`, then sets NOT NULL; its `down()` refuses while grants have null token ids. `051942` `down()` refuses while any `user_id` is set (no more zeroing). Token-id index unnecessary since H4. Test: `McpOAuthMigrationSafetyTest` |
+| L5 | Step 18 must `unserialize` `auth_request` with an explicit `allowed_classes` list | **Done (helper).** `McpOAuthPendingAuthorization::authorizationRequest()` unserializes with `allowed_classes` = League `AuthorizationRequest`, Passport Bridge `Client`, `Scope`; wraps `TypeError` from typed properties; rejects incomplete classes, scalars, garbage. **Step 19 must use it** |
+| L7 | Prune query (`expires_at < now - 24h`) cannot use the `(status, expires_at)` index → seq scan (`EXPLAIN ANALYZE` 2026-12-03, near-empty table) | **Done.** `051945` index `mcp_oauth_pending_expires_idx`. Benchmark (`tests/Feature/Performance/McpOAuthPendingPruneBenchmarkTest.php`, 20,000 rows, 200 stale, natural planner): index scan, no seq scan, prune < 1 s |
+| L6 | DCR `client_name` is self-asserted | **Done (Laravel side).** Control, format and bidi characters (`\p{Cc}`, `\p{Cf}`, e.g. U+202E) stripped from `client_name`; empty → redirect host. **Open:** gateway consent screen must show redirect host prominently (Steps 26–29) |
+
+### Recommendation applied (2026-12-03)
+- League errors raised without a redirect (missing `code_challenge`, missing `response_type`, unsupported response type) are now redirected to the client **only** after `App\Mcp\Support\OAuthErrorRedirect` re-verifies the client is active and the redirect URI is registered (League `RedirectUriValidator`; single registered URI when omitted). `invalid_client` never redirects. `unsupported_grant_type` is reported as `unsupported_response_type` (RFC 6749 §4.1.2.1).
+
+### Docs
+- `07_oauth_architecture.md` describes the old design (token-id unique key, `/app/mcp/authorize?auth_request_id=`, approve issues code) and names third-party clients (C3).
+- `08_ai_evals_architecture.md` vs PRD §15.4: `tool_called` (single) vs `tools_called[]` + `answer_values{}`; 20+ vs 40–60 questions; exact vs rounding-tolerance parity; CI wording vs C8 (no CI); names models (C3).
+
+## 5. Remaining Plan (one file per step; test before code)
+
+| Step | File / area | Purpose |
+|---|---|---|
+| ~~16–22~~ | Internal approve/deny API | **Done.** Test `tests/Feature/Internal/McpOAuthApprovalApiTest.php` (30 tests); `McpOAuthDecisionRequest` → `McpOAuthDecisionData`; `App\Mcp\Exceptions\McpOAuthDecisionException` (self-rendering, `ShouldntReport`); `App\Mcp\Support\McpOAuthApprovalService` (visibility, idempotent same-shop repeat, lock + re-check, eligibility); `McpOAuthPendingResource`; `Internal\McpOAuthApprovalController`; routes `GET internal/v1/mcp/oauth/pending/{id}`, `POST …/approve`, `POST …/deny`. `complete_url` = `(mcp.authorization_server ?: app.url)/oauth/authorize/complete?request={id}` |
+| ~~23~~ | `docs/laravel-mcp/07_oauth_architecture.md` | **Done.** Full rewrite to current design; no third-party names (C3) |
+| ~~24–30~~ | Completion token | **Done.** Cookie alone let the initiating attacker's browser finish a flow the merchant approved. Approve/deny now issue a 64-char token (encrypted column `completion_token`, migration `051947`, `matchesCompletionToken()` constant-time, fails closed); `complete_url` = `…/oauth/authorize/complete?request={id}&token={token}`; same token on idempotent repeat |
+| ~~31–34~~ | Complete endpoint | **Done.** `tests/Feature/Mcp/OAuth/OAuthCompleteControllerTest.php` (18 tests incl. code → `/oauth/token` with PKCE → `/mcp` 200); `App\Mcp\Support\McpOAuthCompletionService` (cookie + token, lock, completed, League `completeAuthorizationRequest()` with grant id as user, `iss` appended; denied/expired/revoked grant/inactive shop/moved resource → `access_denied` and grant revoked); `App\Http\Controllers\Mcp\OAuthCompleteController` (HTML error pages, `no-store`, `no-referrer`); route `GET /oauth/authorize/complete` (`mcp.oauth.complete`). Also: `OAuthErrorRedirect::issuer()`, `OAuthRoutesTest` route list |
+| ~~35~~ | `docs/laravel-mcp/07_oauth_architecture.md` | **Done.** §7.2 two proofs, §8.6 token in `complete_url`, new §8.7 completion, §10/§11/§12/§13/§14 updated |
+| open | Approved but never completed | Active tokenless grant until expiry; handle in revocation phase (revoke on prune) |
+| ~~20–21~~ | Middleware | Done as H4 |
+| ~~22~~ | Passport routes | Done as M2 |
+| 23–25 | Revocation | Grants in `GET /internal/v1/mcp/connections`; revoke grant + Passport access/refresh tokens; consent withdrawal and `TenantDeactivated` revoke OAuth too |
+| 26–29 | Gateway | Client approve/deny; embedded `/app/mcp/authorize?request=` consent page (client name, redirect host, data shared); OAuth badge in connections table |
+| 30 | End-to-end test | pending → approve → complete → `/oauth/token` with PKCE → `/mcp` 200; wrong resource or revoked grant → 401 |
+| 31+ | Evals | `McpEvalAgent` harness, fixture store, 40–60 golden questions, `::fake()` unit tests; excluded from default test run |
+| last | Docs | Rewrite `07`/`08` (no third-party/model names, C3); add the missing prompt-library section to `06_polaris_ui_architecture.md`; feature explainer |
+
+## 6. Verified Facts (C1) to Reuse
+
+- `Mcp::oauthRoutes()` — `vendor/laravel/mcp/src/Server/Registrar.php:128`: only `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, nested variants, and `POST oauth/register`.
+- Passport `AuthorizationController::authorize` needs a logged-in user (`AuthorizationController.php:78`, throws at `:168`) → cannot be used as-is; build our own authorize controller.
+- League `AuthorizationServer::validateAuthorizationRequest()` (`AuthorizationServer.php:114`) and `completeAuthorizationRequest()` (`:132`) keep PKCE/state and produce Passport-compatible encrypted codes.
+- `BearerTokenValidator` sets `oauth_access_token_id` (jti), `oauth_client_id` (aud[0]), `oauth_user_id` (sub), `oauth_scopes`.
+- `Laravel\Passport\Events\AccessTokenCreated(tokenId, userId, clientId)` — hook to record the last issued token on the grant.
+- Eloquent `encrypted` cast uses `encrypt($value, false)` (`HasAttributes.php:1473`).
+- Query-builder `update()` / `where()` with Carbon drops microseconds (grammar format `Y-m-d H:i:s`); MCP models use `StoresMicrosecondTimestamps::microsecondTimestamp()`.
+
+## 7. Open Items Outside Phase 5
+
+0. Ingestion exceptions (`InactiveShop`, `UnknownShop`, …) are reported to the error log on every occurrence (`shouldReport` true); consider `ShouldntReport` (separate step).
+0. Passport `ClientRepository::find()` memoizes with `once()` for the process lifetime; harmless under per-request processes, but a long-lived worker could see a revoked client as active.
+
+1. Dev data: one active consent and older tokens carry the fake `gid://shopify/Staff/1` (withdraw + re-authorize from the UI to replace).
+2. Dashboard loaders never pass the store timezone, so dashboard "today" uses UTC (possible existing bug; not changed).
+3. `MCP_PUBLIC_URL` is required in root `.env` and `shopify-app/.env` (compose fails fast without it); local value `http://localhost:8000/mcp`.
+4. `backend/vendor/` is shared across branches; run `docker compose exec backend composer install` after switching branches.
