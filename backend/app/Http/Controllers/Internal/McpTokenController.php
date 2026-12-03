@@ -7,14 +7,18 @@ namespace App\Http\Controllers\Internal;
 use App\Http\Controllers\Internal\Concerns\ResolvesTenantShop;
 use App\Http\Requests\Internal\StoreMcpTokenRequest;
 use App\Http\Resources\Mcp\GeneratedMcpTokenResource;
+use App\Http\Resources\Mcp\McpOAuthGrantResource;
 use App\Http\Resources\Mcp\McpTokenResource;
+use App\Mcp\Support\McpOAuthGrantRevoker;
 use App\Mcp\Support\McpTokenService;
 use App\Models\McpConsent;
+use App\Models\McpOAuthGrant;
 use App\Models\McpToken;
 use App\Services\PlanEntitlementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Laravel\Passport\Passport;
 use Symfony\Component\HttpFoundation\Response;
 
 final class McpTokenController
@@ -24,6 +28,7 @@ final class McpTokenController
     public function __construct(
         private readonly McpTokenService $tokenService,
         private readonly PlanEntitlementService $planService,
+        private readonly McpOAuthGrantRevoker $grantRevoker,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -36,8 +41,20 @@ final class McpTokenController
             ->latest('created_at')
             ->get();
 
+        $grants = McpOAuthGrant::query()
+            ->where('shop_id', $shop->id)
+            ->connected()
+            ->addSelect(['last_token_issued_at' => Passport::token()->newQuery()
+                ->selectRaw('max(created_at)')
+                ->whereColumn('user_id', 'mcp_oauth_grants.id'),
+            ])
+            ->withCasts(['last_token_issued_at' => 'immutable_datetime'])
+            ->latest('created_at')
+            ->get();
+
         return new JsonResponse([
             'tokens' => McpTokenResource::collection($tokens)->resolve(),
+            'oauth_grants' => McpOAuthGrantResource::collection($grants)->resolve(),
         ]);
     }
 
@@ -89,18 +106,23 @@ final class McpTokenController
 
         $shop = $this->resolveShop($request);
 
-        $revoked = $this->tokenService->revokeToken($shop, $id);
-
-        if (! $revoked) {
+        if ($this->tokenService->revokeToken($shop, $id)) {
             return new JsonResponse([
-                'error' => 'not_found',
-                'error_description' => 'Token not found or already revoked.',
-            ], Response::HTTP_NOT_FOUND);
+                'status' => 'revoked',
+                'message' => 'Token revoked successfully.',
+            ]);
+        }
+
+        if ($this->grantRevoker->revoke($shop, $id)) {
+            return new JsonResponse([
+                'status' => 'revoked',
+                'message' => 'Connection revoked successfully.',
+            ]);
         }
 
         return new JsonResponse([
-            'status' => 'revoked',
-            'message' => 'Token revoked successfully.',
-        ]);
+            'error' => 'not_found',
+            'error_description' => 'Token not found or already revoked.',
+        ], Response::HTTP_NOT_FOUND);
     }
 }

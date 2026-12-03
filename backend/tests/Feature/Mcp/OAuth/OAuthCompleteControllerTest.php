@@ -318,3 +318,37 @@ describe('refusals sent back to the client', function (): void {
             ->and(authCodeCount())->toBe(0);
     })->with(['grant revoked', 'store uninstalled', 'resource moved']);
 });
+
+describe('grant activation', function (): void {
+    it('activates the grant with microsecond precision when completion succeeds', function (): void {
+        [$pending, $cookie] = startCompletionFlow($this->client);
+        $token = decideCompletionFlow($pending);
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->addSecond()->setMicrosecond(424242));
+
+        redirectQuery(visitCompletion(['request' => $pending->id, 'token' => $token], $cookie));
+
+        $grant = McpOAuthGrant::query()->sole();
+
+        expect($grant->isConnected())->toBeTrue()
+            ->and(DB::table('mcp_oauth_grants')->where('id', $grant->id)->value(DB::raw("to_char(activated_at AT TIME ZONE 'UTC', 'US')")))->toBe('424242');
+    });
+
+    it('leaves the grant unactivated when completion is refused or never happens', function (string $outcome): void {
+        [$pending, $cookie] = startCompletionFlow($this->client);
+        $token = decideCompletionFlow($pending);
+
+        match ($outcome) {
+            'expired' => CarbonImmutable::setTestNow($pending->fresh()?->expires_at),
+            'store uninstalled' => Shop::query()->whereKey($this->shopId)->update(['status' => 'uninstalled']),
+            'wrong token' => $token = Str::random(64),
+            'never completed' => null,
+        };
+
+        if ($outcome !== 'never completed') {
+            visitCompletion(['request' => $pending->id, 'token' => $token], $cookie);
+        }
+
+        expect(McpOAuthGrant::query()->sole()->activated_at)->toBeNull()
+            ->and(McpOAuthGrant::query()->connected()->count())->toBe(0);
+    })->with(['expired', 'store uninstalled', 'wrong token', 'never completed']);
+});

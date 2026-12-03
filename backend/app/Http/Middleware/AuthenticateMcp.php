@@ -165,7 +165,7 @@ final class AuthenticateMcp
             return $this->unauthorized($request, 'The OAuth access token is invalid, expired, or revoked.');
         }
 
-        $grant = McpOAuthGrant::query()->whereKey($grantId)->active()->with('shop')->first();
+        $grant = McpOAuthGrant::query()->whereKey($grantId)->connected()->with('shop')->first();
 
         if ($grant === null
             || ! hash_equals($grant->client_id, (string) $clientId)

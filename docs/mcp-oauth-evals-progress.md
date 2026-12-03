@@ -1,7 +1,7 @@
 # MCP Phase 5 (OAuth + Evals) — Progress & Resume Point
 
 Working notes for branch `mcp-oauth-evals` (cut from `ai-mcp-base`). Last updated 2026-12-03.
-**Steps 16–35 done 2026-12-03 (suite 752 passed; live end-to-end flow verified; doc 07 current). Next: revocation (grants in connections, revoke grant + Passport tokens, consent withdrawal / TenantDeactivated / TenantPurgeRequested), then the gateway consent screen.**
+**Steps 16–35 merged into `ai-mcp-base` (`5d23a07`). Revocation R1–R11 + follow-ups F1–F2 done 2026-12-03 (suite 794 passed; Pint clean; doc 07 §11 current). Next: gateway consent screen (`/app/mcp/authorize?request=`), approve/deny calls, OAuth rows in the connections table; then evals.**
 
 ---
 
@@ -105,14 +105,34 @@ Fix in order: all High, then Medium, then Low. Each fix is still one file per st
 | ~~24–30~~ | Completion token | **Done.** Cookie alone let the initiating attacker's browser finish a flow the merchant approved. Approve/deny now issue a 64-char token (encrypted column `completion_token`, migration `051947`, `matchesCompletionToken()` constant-time, fails closed); `complete_url` = `…/oauth/authorize/complete?request={id}&token={token}`; same token on idempotent repeat |
 | ~~31–34~~ | Complete endpoint | **Done.** `tests/Feature/Mcp/OAuth/OAuthCompleteControllerTest.php` (18 tests incl. code → `/oauth/token` with PKCE → `/mcp` 200); `App\Mcp\Support\McpOAuthCompletionService` (cookie + token, lock, completed, League `completeAuthorizationRequest()` with grant id as user, `iss` appended; denied/expired/revoked grant/inactive shop/moved resource → `access_denied` and grant revoked); `App\Http\Controllers\Mcp\OAuthCompleteController` (HTML error pages, `no-store`, `no-referrer`); route `GET /oauth/authorize/complete` (`mcp.oauth.complete`). Also: `OAuthErrorRedirect::issuer()`, `OAuthRoutesTest` route list |
 | ~~35~~ | `docs/laravel-mcp/07_oauth_architecture.md` | **Done.** §7.2 two proofs, §8.6 token in `complete_url`, new §8.7 completion, §10/§11/§12/§13/§14 updated |
-| open | Approved but never completed | Active tokenless grant until expiry; handle in revocation phase (revoke on prune) |
+| ~~open~~ | Approved but never completed | **Resolved by R1–R4**: `activated_at` set at completion; only connected grants authenticate, list or count |
 | ~~20–21~~ | Middleware | Done as H4 |
 | ~~22~~ | Passport routes | Done as M2 |
-| 23–25 | Revocation | Grants in `GET /internal/v1/mcp/connections`; revoke grant + Passport access/refresh tokens; consent withdrawal and `TenantDeactivated` revoke OAuth too |
+| ~~R1–R11~~ | Revocation | **Done 2026-12-03** (TDD pairs; table below) |
 | 26–29 | Gateway | Client approve/deny; embedded `/app/mcp/authorize?request=` consent page (client name, redirect host, data shared); OAuth badge in connections table |
 | 30 | End-to-end test | pending → approve → complete → `/oauth/token` with PKCE → `/mcp` 200; wrong resource or revoked grant → 401 |
 | 31+ | Evals | `McpEvalAgent` harness, fixture store, 40–60 golden questions, `::fake()` unit tests; excluded from default test run |
 | last | Docs | Rewrite `07`/`08` (no third-party/model names, C3); add the missing prompt-library section to `06_polaris_ui_architecture.md`; feature explainer |
+
+### Revocation pairs (2026-12-03)
+
+| Pair | Test | Code | Result |
+|---|---|---|---|
+| R1 | `McpOAuthGrantsMigrationTest` | migration `051948` `activated_at timestamptz(6)` + backfill (`EXISTS` access token) | Column, precision, backfill |
+| R2 | `McpOAuthGrantModelTest` | `McpOAuthGrant` cast, `isConnected()`, `scopeConnected()` | |
+| R3 | `OAuthCompleteControllerTest` | `McpOAuthCompletionService` sets `activated_at` on success | Refused/never completed stay null |
+| R4 | `OAuthTokenAudienceTest` | `AuthenticateMcp` uses `connected()` | "never activated" → 401 |
+| R5 | `McpOAuthGrantRevokerTest` (9) | `App\Mcp\Support\McpOAuthGrantRevoker` (`revoke`, `revokeAllForShop`, `purgeForShop`; set-based, 4 statements) | Real flow + refresh; `/mcp` 401, refresh/unused code `invalid_grant` |
+| R6 | `McpOAuthConnectionsApiTest` (6) | `McpOAuthGrantResource`; `McpTokenController` `index` adds `oauth_grants` (subquery `last_token_issued_at`), `destroy` falls back to grant revoke | `redirect_host` dropped (pending row is pruned; `client_name` falls back to host) |
+| R7 | `McpInternalApiTest` | `McpConsentController::withdraw` → `revokeAllForShop` in same transaction | Same microsecond as `withdrawn_at` |
+| R7b | `McpInternalApiTest` | `status()` `counts.active_oauth_grants` = connected grants (was hard-coded 0) | |
+| R8 | `McpOAuthLifecycleTest` | `RevokeMcpConnectionsOnTenantDeactivated` → `revokeAllForShop`; precision test resolves listener from container | Revoked at `uninstalled_at`; idempotent; reinstall stays revoked |
+| R9 | `McpOAuthLifecycleTest` | new `PurgeMcpOAuthOnTenantPurge`; `EventListenerRegistrationTest` pins exact listener sets | No orphaned Passport rows |
+| R10 | `McpOAuthRevocationBenchmarkTest` (9) | — | Listing p50 1.6 / p95 1.9 ms; typical revoke p50 2.0 / p95 2.7 ms; 500 grants p95 ~48 ms; heap < 2 MB |
+| R10b | (R10) | Revoker: no `revoked = false` filter on auth codes | Filter made the planner seq-scan `oauth_auth_codes`; now `user_id` index |
+| R11 | — | doc 07 (§4.2, §8.7, §9, §10.2, §10.4, new §11, §12–§15), this file | |
+
+Follow-ups: **F1 done** — migration `051949` `mcp_oauth_pending_shop_idx (shop_id)`; **F2 done** — daily `passport:purge` in `routes/console.php` (`ScheduledPruningTest`). Still open: never-completed grants kept forever (harmless); `oauth_access_token_id` unused.
 
 ## 6. Verified Facts (C1) to Reuse
 
@@ -122,6 +142,7 @@ Fix in order: all High, then Medium, then Low. Each fix is still one file per st
 - `BearerTokenValidator` sets `oauth_access_token_id` (jti), `oauth_client_id` (aud[0]), `oauth_user_id` (sub), `oauth_scopes`.
 - `Laravel\Passport\Events\AccessTokenCreated(tokenId, userId, clientId)` — hook to record the last issued token on the grant.
 - Eloquent `encrypted` cast uses `encrypt($value, false)` (`HasAttributes.php:1473`).
+- Passport model factories `Passport::token()`, `refreshToken()`, `authCode()` (`vendor/laravel/passport/src/Passport.php:467-600`); Passport rows link to grants only via `user_id` (no FK), so shop cascade does not remove them.
 - Query-builder `update()` / `where()` with Carbon drops microseconds (grammar format `Y-m-d H:i:s`); MCP models use `StoresMicrosecondTimestamps::microsecondTimestamp()`.
 
 ## 7. Open Items Outside Phase 5

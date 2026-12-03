@@ -2,7 +2,7 @@
 
 This document describes how MCP clients obtain access to a store's analytics through OAuth 2.1: discovery, client registration, the authorization request, merchant approval inside Shopify Admin, token validation on `POST /mcp`, and the data that ties every OAuth connection to exactly one tenant.
 
-It reflects the code on branch `mcp-oauth-evals` as of 2026-12-03. Parts not built yet are marked **Planned** and listed in §13.
+It reflects the code on branch `mcp-oauth-evals` as of 2026-12-03. Parts not built yet are marked **Planned** and listed in §14.
 
 ---
 
@@ -101,6 +101,10 @@ No other `oauth/*` route exists: Passport's device-code, token-refresh-by-sessio
 | GET | `/internal/v1/mcp/oauth/pending/{id}` | Consent-screen data and eligibility |
 | POST | `/internal/v1/mcp/oauth/approve` | Merchant allowed the connection |
 | POST | `/internal/v1/mcp/oauth/deny` | Merchant refused the connection |
+| GET | `/internal/v1/mcp/connections` | Static tokens (`tokens`) and connected OAuth grants (`oauth_grants`); §11.1 |
+| DELETE | `/internal/v1/mcp/connections/{id}` | Revoke a static token or an OAuth grant of the signed shop; §11.2 |
+| DELETE | `/internal/v1/mcp/consent` | Withdraw consent; revokes every static token and OAuth grant of the shop; §11.4 |
+| GET | `/internal/v1/mcp/status` | `counts.active_oauth_grants` = connected grants of the shop |
 
 ---
 
@@ -310,9 +314,9 @@ The completion token is generated only inside the locked transaction, so refused
 | Merchant denied | `error=access_denied`, `state`, `iss` | — |
 | Now ≥ `expires_at` (the 10-minute window from §10.1, not extended by approval) | `error=access_denied` | Revoked |
 | Grant revoked, store no longer active, or stored resource ≠ `mcp.public_url` | `error=access_denied` | Revoked |
-| Approved and still valid | `code`, `state`, `iss` | Stays active |
+| Approved and still valid | `code`, `state`, `iss` | `activated_at` set; stays active |
 
-Revoking the grant on a refused completion keeps tokenless grants out of the connections list.
+A grant becomes usable only here: `activated_at` is written (microseconds) in the same transaction that issues the code. A grant that was approved but never completed keeps `activated_at = null`, so `/mcp` rejects it and the connections list hides it (§11.1). Revoking the grant on a refused completion also clears it out of the active set.
 
 On success the stored request is rebuilt with `authorizationRequest()`, its user is set to `new Laravel\Passport\Bridge\User($grant->id)`, it is marked approved, and League's `AuthorizationServer::completeAuthorizationRequest()` issues the encrypted, PKCE-bound code (10-minute lifetime, row in `oauth_auth_codes` with `user_id` = grant id). League's redirect carries only `code` and `state`, so `iss` (`OAuthErrorRedirect::issuer()`) is appended. Refusals use `OAuthErrorRedirect::forAuthorizationRequest()`, which also includes `state` and `iss`.
 
@@ -330,7 +334,7 @@ The client then exchanges the code at `POST /oauth/token` with its `code_verifie
 2. Only `OAuthServerException` becomes `401`. Any other failure (for example a database outage) surfaces as a server error so clients are not told to re-authenticate.
 3. `oauth_user_id` (JWT `sub`) must be a UUID. It is the **grant id**, not a Laravel user.
 4. `oauth_scopes` must contain `mcp:use`.
-5. The grant must exist and be active (`revoked_at IS NULL`).
+5. The grant must exist and be connected: `activated_at IS NOT NULL AND revoked_at IS NULL` (`McpOAuthGrant::scopeConnected()`). A token that somehow exists for a grant whose authorization never completed is refused.
 6. The token's client (`aud`) must equal the grant's `client_id`.
 7. The grant's `resource` must equal `mcp.public_url` (RFC 8707 audience binding).
 8. The grant's shop must resolve. Shop status, consent and plan are enforced by the next middleware (`mcp.tenant`, `mcp.consent`, `mcp.entitlement`).
@@ -362,9 +366,11 @@ All timestamps `timestamptz(6)`; MCP models use `StoresMicrosecondTimestamps`.
 | `grant_id` | uuid null | Set on approve |
 | `expires_at` | timestamptz(6) | Creation + 10 minutes |
 
-Indexes: `(status, expires_at)`, `(expires_at)`. Hidden from serialization: `auth_request`, `browser_binding_hash`, `completion_token`.
+Indexes: `(status, expires_at)`, `(expires_at)`, `(shop_id)` (tenant purge). Hidden from serialization: `auth_request`, `browser_binding_hash`, `completion_token`.
 
 Pruning: `MassPrunable` deletes rows that expired more than 24 hours ago. A daily `model:prune` runs from `routes/console.php`.
+
+Passport housekeeping: a daily `passport:purge` (defaults: revoked items, and items expired for more than 168 hours) deletes used codes, revoked tokens and old expired tokens. Passport keeps an access token while its refresh token is still valid, so `last_token_issued_at` (§11.1) stays correct for live connections.
 
 ### 10.2 `mcp_oauth_grants`
 
@@ -379,7 +385,10 @@ Pruning: `MassPrunable` deletes rows that expired more than 24 hours ago. A dail
 | `resource` | varchar(255) | Audience for this grant |
 | `pending_authorization_id` | uuid null | **Unique**: one grant per pending authorization |
 | `scopes` | jsonb | Default `["mcp:use"]` |
+| `activated_at` | timestamptz(6) null | Set when completion issues the code (§8.7) |
 | `revoked_at` | timestamptz(6) null | Active when null |
+
+States: **active** = `revoked_at IS NULL` (`scopeActive`, `isActive()`); **connected** = activated and active (`scopeConnected`, `isConnected()`). Only connected grants authenticate, are listed and are counted.
 
 Indexes: `(shop_id, revoked_at)`, unique `pending_authorization_id`.
 
@@ -402,10 +411,61 @@ Indexes: `(shop_id, revoked_at)`, unique `pending_authorization_id`.
 | `2026_11_25_051945_add_expires_at_index_to_mcp_oauth_pending_authorizations` | `(expires_at)` for pruning |
 | `2026_11_25_051946_convert_passport_timestamps_to_timestamptz` | 10 Passport columns → `timestamptz(6)` |
 | `2026_11_25_051947_add_completion_token_to_mcp_oauth_pending_authorizations` | `completion_token` |
+| `2026_11_25_051948_add_activated_at_to_mcp_oauth_grants` | `activated_at timestamptz(6) null`; backfills `activated_at = created_at` for grants that already hold an access token (`EXISTS` on `oauth_access_tokens.user_id`) |
+| `2026_11_25_051949_add_shop_index_to_mcp_oauth_pending_authorizations` | `mcp_oauth_pending_shop_idx (shop_id)` for the purge delete |
 
 ---
 
-## 11. Security Properties
+## 11. Revocation and Tenant Lifecycle
+
+### 11.1 Listing connections
+
+`McpTokenController::index` returns `tokens` (unchanged) and `oauth_grants`: the signed shop's connected grants, newest first, through `App\Http\Resources\Mcp\McpOAuthGrantResource`:
+
+```json
+{ "id": "…", "client_name": "…", "created_by_staff_ref": "gid://shopify/StaffMember/7",
+  "scopes": ["mcp:use"], "created_at": "2026-12-02T08:00:00+00:00",
+  "last_token_issued_at": "2026-12-03T07:30:00+00:00" }
+```
+
+`last_token_issued_at` is `max(oauth_access_tokens.created_at)` for the grant, computed by a correlated subquery in the same statement (`addSelect` + `withCasts`), so the list costs one query regardless of size. It counts revoked tokens too, because a refresh revokes the previous token. `client_id`, `resource` and the redirect host are not returned; the client name already falls back to the redirect host (§7.1), and the pending row that held the host is pruned.
+
+### 11.2 Revoking one connection
+
+`DELETE /internal/v1/mcp/connections/{id}` tries the static token first, then `McpOAuthGrantRevoker::revoke($shop, $id)`. Both are scoped to the signed shop. `200 {status: revoked}` when either succeeds; otherwise `404 not_found` (unknown id, another shop's id, or already revoked).
+
+### 11.3 `App\Mcp\Support\McpOAuthGrantRevoker`
+
+| Method | Used by | Effect |
+|---|---|---|
+| `revoke(Shop, grantId): bool` | Connections `DELETE` | Revokes one active grant of the shop and its credentials; `false` if nothing changed |
+| `revokeAllForShop(shopId, at): int` | `McpConsentController::withdraw`, `RevokeMcpConnectionsOnTenantDeactivated` | Revokes every active grant of the shop (connected or never completed) at `at`; returns the count |
+| `purgeForShop(shopId): void` | `PurgeMcpOAuthOnTenantPurge` | Deletes the shop's Passport rows, grants and pending authorizations |
+
+Revocation is set-based inside `DB::transaction(…, 5)`, never row by row:
+
+1. `UPDATE mcp_oauth_grants SET revoked_at, updated_at` for the active grants (microseconds via `microsecondTimestamp()`); grants revoked earlier keep their first time.
+2. `UPDATE oauth_refresh_tokens SET revoked = true` where `access_token_id IN (tokens of the shop's grants)`.
+3. `UPDATE oauth_access_tokens SET revoked = true` where `user_id IN (grants)`.
+4. `UPDATE oauth_auth_codes SET revoked = true` where `user_id IN (grants)`. This statement has no `revoked = false` filter: nearly every stored code is already used, so that filter makes the planner expect one row and scan the whole table instead of using `oauth_auth_codes_user_id_index`.
+
+The grant set is a subquery, so the statement count is constant (4) for 1 or 500 grants. After revocation, `/mcp` answers `401` (§9 step 5 and League's revoked-token check), refresh answers `400 invalid_grant`, and an issued but unused code answers `400 invalid_grant`. OAuth clients are left alone because a registered client is not tied to a shop. No cache needs clearing: §9 reads the grant on every request.
+
+Purge deletes in dependency order: refresh tokens (found through their access tokens), access tokens, auth codes, grants, pending rows. Passport rows refer to a grant only through `user_id`, so the shop cascade would leave them behind. Running it twice is a no-op.
+
+### 11.4 Lifecycle hooks
+
+| Trigger | Where | OAuth effect |
+|---|---|---|
+| Consent withdrawn | `McpConsentController::withdraw`, same transaction as the consent and static-token updates | `revokeAllForShop($shop->id, $now)`; one timestamp for all three |
+| App uninstalled (`TenantDeactivated`) | `RevokeMcpConnectionsOnTenantDeactivated`, same transaction | `revokeAllForShop($event->shopId, $event->deactivatedAt)`; a duplicate event keeps the first time; reinstalling does not reactivate |
+| Shop redacted (`TenantPurgeRequested`) | New listener `App\Listeners\PurgeMcpOAuthOnTenantPurge`, synchronous inside the purge transaction | `purgeForShop($event->shopId)` |
+
+Listeners are registered only by event auto-discovery. `EventListenerRegistrationTest` pins the exact listener set per event (`TenantPurgeRequested` → `PurgeMcpCacheOnTenantPurge`, `PurgeMcpOAuthOnTenantPurge`), so a duplicate registration fails.
+
+---
+
+## 12. Security Properties
 
 | Threat | Defense |
 |---|---|
@@ -423,10 +483,15 @@ Indexes: `(shop_id, revoked_at)`, unique `pending_authorization_id`.
 | Endpoint abuse | `mcp-oauth` rate limits; pending rows pruned daily |
 | Long-lived tokens | 1-hour access tokens, 30-day refresh tokens |
 | Infrastructure failure misreported as bad token | Only `OAuthServerException` becomes `401` |
+| Grant approved but never completed | Not usable until `activated_at` is set at completion |
+| Merchant disconnects a client | Grant and all its access tokens, refresh tokens and codes revoked in one transaction |
+| Consent withdrawn or app uninstalled | Every grant of the shop revoked with its credentials |
+| Orphaned credentials after shop redaction | Passport rows deleted with the grants inside the purge transaction |
+| Cross-shop revoke | Revocation and listing are scoped to the signed shop; another shop's id answers `404` |
 
 ---
 
-## 12. Verification
+## 13. Verification
 
 | Suite | Covers |
 |---|---|
@@ -441,24 +506,29 @@ Indexes: `(shop_id, revoked_at)`, unique `pending_authorization_id`.
 | `tests/Feature/Database/*OAuth*`, `PassportUserIdUuidMigrationTest`, `PassportTimestampsMigrationTest`, `McpOAuthMigrationSafetyTest` | Schema, constraints, backfill, rollback guards |
 | `tests/Feature/Performance/McpOAuthPendingPruneBenchmarkTest.php` | 20,000 rows: prune selects through `mcp_oauth_pending_expires_idx` with the natural planner, under 1 s |
 | `tests/Unit/Mcp/ShopifyStoreDomainTest.php` | 17 input forms |
+| `tests/Feature/Mcp/OAuth/McpOAuthGrantModelTest.php` | `active`/`connected` scopes and helpers |
+| `tests/Feature/Mcp/OAuth/McpOAuthGrantRevokerTest.php` | Real flow + refresh: revoke cuts `/mcp`, refresh and unused codes; shop scoping; first revocation time kept; revoke-all includes never-completed grants; purge leaves no Passport rows; constant statements for 1 vs 50 grants |
+| `tests/Feature/Internal/McpOAuthConnectionsApiTest.php` | `oauth_grants` contract, connected-only, ordering, `last_token_issued_at`, constant queries, revoke via `DELETE`, cross-shop `404`, static tokens unchanged |
+| `tests/Feature/Internal/McpInternalApiTest.php` | Consent withdrawal revokes grants at the same microsecond; `counts.active_oauth_grants` |
+| `tests/Feature/Mcp/OAuth/McpOAuthLifecycleTest.php` | Uninstall revokes at `uninstalled_at`; duplicate event; reinstall; purge through `TenantPurgeService` |
+| `tests/Feature/Performance/McpOAuthRevocationBenchmarkTest.php` | 200 noise shops (~10,000 grants, 30,000 tokens): constant statements 1 vs 500 grants; every revoke/purge statement and the listing on indexes with the natural planner; listing p50 1.6 ms / p95 1.9 ms; typical-shop revoke p50 2.0 ms / p95 2.7 ms; 500-grant revoke p95 < 250 ms (measured ~48 ms); heap delta < 2 MB |
 
-Backend suite on 2026-12-03: 752 passed.
+Backend suite on 2026-12-03: 794 passed.
 
 A live run over HTTP against the development server (register → authorize → signed approve → complete → `/oauth/token` → `/mcp tools/list`) returned `201, 200, 200, 302, 200, 200`; completing without the cookie or with a wrong token returned `403`, and a replay returned `410`.
 
 ---
 
-## 13. Planned Work
+## 14. Planned Work
 
 | Item | Notes |
 |---|---|
-| Approved but never completed | A merchant who approves and never returns leaves an active grant with no tokens until the request expires; revoke such grants (for example when pruning) and decide whether to drop `oauth_access_token_id` |
-| Revocation | OAuth grants in `GET /internal/v1/mcp/connections`; revoke grant plus Passport access and refresh tokens; consent withdrawal and `TenantDeactivated` revoke grants; `TenantPurgeRequested` deletes OAuth records |
+| Never-completed grants | Harmless (not connected, not listed, revoked on withdrawal/uninstall) but kept forever; optional cleanup with pending pruning. Decide whether to drop the unused `oauth_access_token_id` |
 | Consent screen | Embedded `/app/mcp/authorize?request=` route in the Shopify app: client name, redirect host prominently, data shared, Allow / Deny |
 
 ---
 
-## 14. Source References
+## 15. Source References
 
 | Behavior | Source |
 |---|---|
@@ -474,4 +544,6 @@ A live run over HTTP against the development server (register → authorize → 
 | Exceptions not reported | `vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/Handler.php` (`ShouldntReport`) |
 | Code issuance; success redirect without `iss` | `vendor/league/oauth2-server/src/Grant/AuthCodeGrant.php` (`completeAuthorizationRequest()`) |
 | Secret checked only for confidential clients | `vendor/league/oauth2-server/src/Grant/AbstractGrant.php` (`validateClient()`) |
+| Passport model factories used by the revoker | `vendor/laravel/passport/src/Passport.php` (`token()`, `refreshToken()`, `authCode()`); tables in `Token.php`, `RefreshToken.php`, `AuthCode.php` |
+| Subquery column and cast on a query | `vendor/laravel/framework/src/Illuminate/Database/Query/Builder.php` (`addSelect()`), `Eloquent/Builder.php` (`withCasts()` → model `mergeCasts()`) |
 | PSR-7 response from the container | `vendor/laravel/framework/src/Illuminate/Routing/RoutingServiceProvider.php` (`registerPsrResponse()`) |

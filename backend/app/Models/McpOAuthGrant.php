@@ -21,6 +21,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $resource
  * @property string|null $pending_authorization_id
  * @property array<int, string> $scopes
+ * @property CarbonImmutable|null $activated_at
  * @property CarbonImmutable|null $revoked_at
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable $updated_at
@@ -44,6 +45,7 @@ final class McpOAuthGrant extends Model
         'resource',
         'pending_authorization_id',
         'scopes',
+        'activated_at',
         'revoked_at',
     ];
 
@@ -54,6 +56,7 @@ final class McpOAuthGrant extends Model
     {
         return [
             'scopes' => 'array',
+            'activated_at' => 'immutable_datetime',
             'revoked_at' => 'immutable_datetime',
         ];
     }
@@ -61,6 +64,14 @@ final class McpOAuthGrant extends Model
     public function isActive(): bool
     {
         return $this->revoked_at === null;
+    }
+
+    /**
+     * Usable for MCP access: authorization completed and not revoked.
+     */
+    public function isConnected(): bool
+    {
+        return $this->activated_at !== null && $this->isActive();
     }
 
     /**
@@ -85,5 +96,13 @@ final class McpOAuthGrant extends Model
     public function scopeActive(Builder $query): void
     {
         $query->whereNull('revoked_at');
+    }
+
+    /**
+     * @param  Builder<self>  $query
+     */
+    public function scopeConnected(Builder $query): void
+    {
+        $query->whereNotNull('activated_at')->whereNull('revoked_at');
     }
 }

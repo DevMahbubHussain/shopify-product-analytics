@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Listeners;
 
 use App\Events\TenantDeactivated;
+use App\Mcp\Support\McpOAuthGrantRevoker;
 use App\Models\McpConsent;
 use App\Models\McpToken;
 use Illuminate\Support\Facades\Cache;
@@ -12,11 +13,13 @@ use Illuminate\Support\Facades\DB;
 
 final class RevokeMcpConnectionsOnTenantDeactivated
 {
+    public function __construct(private readonly McpOAuthGrantRevoker $grantRevoker) {}
+
     public function handle(TenantDeactivated $event): void
     {
         /** @var list<string> $tokenHashes */
         $tokenHashes = DB::transaction(
-            static function () use ($event): array {
+            function () use ($event): array {
                 $hashes = McpToken::query()
                     ->where('shop_id', $event->shopId)
                     ->whereNull('revoked_at')
@@ -32,6 +35,8 @@ final class RevokeMcpConnectionsOnTenantDeactivated
                     ->where('shop_id', $event->shopId)
                     ->whereNull('withdrawn_at')
                     ->update(['withdrawn_at' => McpConsent::microsecondTimestamp($event->deactivatedAt)]);
+
+                $this->grantRevoker->revokeAllForShop($event->shopId, $event->deactivatedAt);
 
                 return $hashes;
             }, 5

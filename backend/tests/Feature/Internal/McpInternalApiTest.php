@@ -8,6 +8,7 @@ use App\Events\TenantDeactivated;
 use App\Jobs\TouchMcpTokenLastUsed;
 use App\Listeners\RevokeMcpConnectionsOnTenantDeactivated;
 use App\Models\McpConsent;
+use App\Models\McpOAuthGrant;
 use App\Models\McpToken;
 use App\Models\Shop;
 use App\Models\SyncRun;
@@ -81,6 +82,29 @@ describe('Internal S2S MCP Management API', function (): void {
                     'active_oauth_grants' => 0,
                 ],
             ]);
+    });
+
+    it('counts only the shop\'s connected OAuth grants in the status', function (): void {
+        $otherShopId = installShop('other-store.myshopify.com');
+        $grant = fn (string $shopId, array $state): McpOAuthGrant => McpOAuthGrant::create([
+            'shop_id' => $shopId,
+            'client_id' => (string) Str::uuid(),
+            'client_name' => 'Connector',
+            'created_by_staff_ref' => 'staff_1',
+            'resource' => 'https://mcp.example.test/mcp',
+            'scopes' => ['mcp:use'],
+            ...$state,
+        ]);
+
+        $grant($this->shopId, ['activated_at' => now()]);
+        $grant($this->shopId, ['activated_at' => now()]);
+        $grant($this->shopId, ['activated_at' => null]);
+        $grant($this->shopId, ['activated_at' => now(), 'revoked_at' => now()]);
+        $grant($otherShopId, ['activated_at' => now()]);
+
+        s2sGet('/internal/v1/mcp/status')
+            ->assertOk()
+            ->assertJsonPath('counts.active_oauth_grants', 2);
     });
 
     it('blocks token creation on Free tier with 403 entitlement_denied', function (): void {
@@ -328,6 +352,46 @@ describe('Internal S2S MCP Management API', function (): void {
             ->and(Cache::store('redis')->has('mcp:principal:'.$hashB))->toBeFalse();
     });
 
+    it('withdrawing consent revokes the shop\'s OAuth grants and their credentials at the withdrawal time', function (): void {
+        enableProPlan($this->shopId);
+        s2sPost('/internal/v1/mcp/consent', ['staff_ref' => 'staff_1', 'policy_version' => 'v1.0']);
+
+        $otherShopId = installShop('other-store.myshopify.com');
+        $clientId = (string) Str::uuid();
+        $grant = fn (string $shopId, ?CarbonImmutable $activatedAt): McpOAuthGrant => McpOAuthGrant::create([
+            'shop_id' => $shopId,
+            'client_id' => $clientId,
+            'client_name' => 'Connector',
+            'created_by_staff_ref' => 'staff_1',
+            'resource' => 'https://mcp.example.test/mcp',
+            'scopes' => ['mcp:use'],
+            'activated_at' => $activatedAt,
+        ]);
+        $connected = $grant($this->shopId, CarbonImmutable::now());
+        $abandoned = $grant($this->shopId, null);
+        $foreign = $grant($otherShopId, CarbonImmutable::now());
+
+        foreach ([$connected, $abandoned, $foreign] as $row) {
+            DB::table('oauth_access_tokens')->insert([
+                'id' => Str::random(80), 'user_id' => $row->id, 'client_id' => $clientId,
+                'revoked' => false, 'created_at' => now(), 'updated_at' => now(), 'expires_at' => now()->addHour(),
+            ]);
+        }
+
+        CarbonImmutable::setTestNow('2026-12-03 10:00:00.246810');
+        s2sDelete('/internal/v1/mcp/consent')->assertOk()->assertJson(['status' => 'withdrawn']);
+        CarbonImmutable::setTestNow();
+
+        $consentId = (string) DB::table('mcp_consents')->where('shop_id', $this->shopId)->value('id');
+
+        expect(microsOf('mcp_oauth_grants', 'revoked_at', $connected->id))->toBe('246810')
+            ->and(microsOf('mcp_oauth_grants', 'revoked_at', $abandoned->id))->toBe('246810')
+            ->and(microsOf('mcp_consents', 'withdrawn_at', $consentId))->toBe('246810')
+            ->and(DB::table('oauth_access_tokens')->whereIn('user_id', [$connected->id, $abandoned->id])->where('revoked', false)->exists())->toBeFalse()
+            ->and($foreign->fresh()?->isConnected())->toBeTrue()
+            ->and(DB::table('oauth_access_tokens')->where('user_id', $foreign->id)->value('revoked'))->toBeFalse();
+    });
+
     it('revokes tokens, withdraws consent, and evicts cache when shop is uninstalled', function (): void {
         enableProPlan($this->shopId);
 
@@ -426,7 +490,7 @@ describe('MCP timestamp precision', function (): void {
         $tokenId = s2sPost('/internal/v1/mcp/tokens', ['name' => 'Used', 'staff_ref' => 'staff_1'])->json('token.id');
 
         (new TouchMcpTokenLastUsed($tokenId, $this->instant))->handle();
-        (new RevokeMcpConnectionsOnTenantDeactivated)->handle(new TenantDeactivated($this->shopId, $this->instant));
+        app(RevokeMcpConnectionsOnTenantDeactivated::class)->handle(new TenantDeactivated($this->shopId, $this->instant));
 
         $consentId = (string) DB::table('mcp_consents')->where('shop_id', $this->shopId)->value('id');
 
