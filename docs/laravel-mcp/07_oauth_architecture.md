@@ -32,7 +32,7 @@ Laravel never asks for a password and never trusts a shop domain typed into a fo
 | RFC 7591 (Dynamic Client Registration) | `POST /oauth/register` from `Mcp::oauthRoutes()`, limited by a redirect-domain allow-list |
 | RFC 8252 (native apps) | Private-use redirect schemes only when listed in `mcp.custom_schemes`; loopback redirects only when `http://localhost` is allowed |
 | RFC 8414 (AS metadata) | `GET /.well-known/oauth-authorization-server` |
-| RFC 8707 (Resource Indicators) | `resource` must equal the configured MCP URL; the grant stores it and the resource server re-checks it on every call |
+| RFC 8707 (Resource Indicators) | `resource`, when sent, must equal the configured MCP URL; when absent it defaults to that URL (this server has one resource). The grant stores it and the resource server re-checks it on every call |
 | RFC 9207 (`iss` parameter) | Every authorization error redirect carries `iss` |
 | RFC 9728 (Protected Resource Metadata) | `GET /.well-known/oauth-protected-resource/mcp`; advertised in the 401 `WWW-Authenticate` header |
 
@@ -142,7 +142,7 @@ The client name is self-asserted. It is cleaned when the authorization request i
 |---|---|---|
 | 1 | `league/oauth2-server` `AuthorizationServer::validateAuthorizationRequest()`: `response_type`, client, `redirect_uri`, scopes, PKCE presence | League's own redirect when it built one; otherwise `OAuthErrorRedirect::forRejectedRequest()` (§7.4) |
 | 2 | `code_challenge_method` is `S256` | Redirect `error=invalid_request` |
-| 3 | `resource` is a string equal to `mcp.public_url` (trailing slash ignored); arrays are refused | Redirect `error=invalid_target` |
+| 3 | `resource`, if the key is present, is a string equal to `mcp.public_url` (trailing slash ignored); empty values and arrays are refused. A missing key means `mcp.public_url`, so clients that omit it still connect; the stored resource is always `mcp.public_url` | Redirect `error=invalid_target` |
 | 4 | Store a pending authorization (§10.1) and set the browser-binding cookie (§7.2) | — |
 | 5 | Render the store-domain form (HTML, CSRF token, escaped client name) | — |
 
@@ -180,6 +180,8 @@ The form asks for the store only, to route the merchant to the right Admin. It p
 - Every well-formed store receives the same redirect, whether or not the store has the app installed, so the form never reveals which stores are customers.
 - Malformed input re-renders the same pending request with an error (`422`, input escaped). JSON callers receive a `422` validation error. No new pending row is created.
 - An unknown, expired or already-decided `pending_id` answers `400`.
+- The page asks for the store's **Shopify address** (not "store name", which Shopify settings use for the display name). Input with inner spaces gets a message explaining the difference; other bad input gets the general message. Both re-render with `422`.
+- **Remembered store:** a valid submission sets `mcp_oauth_store` = store slug (`HttpOnly`, `SameSite=Lax`, path `/oauth`, 365 days, `Secure` on https or in production, encrypted by `EncryptCookies`). `show()` pre-fills the field from it after the same `ShopifyStoreDomain::fromInput()` check; invalid values pre-fill nothing. The redirect always uses the submitted field, never the cookie.
 
 The redirect target is the embedded consent route:
 

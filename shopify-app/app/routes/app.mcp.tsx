@@ -18,6 +18,9 @@ import { backendClient } from "../lib/backend/backendClient.server.ts";
 import type { McpLoadSection } from "./app.mcp.server.ts";
 import { handleMcpAction, loadMcpData, parseAuditPage } from "./app.mcp.server.ts";
 import type { McpAuditLog, McpOAuthGrant, McpToken } from "../features/mcp/mcpClient.server.ts";
+import type { AiAppId } from "../features/mcp/aiAppSetup.ts";
+import { AI_APP_OPTIONS, aiAppGuide } from "../features/mcp/aiAppSetup.ts";
+import { AiAppSteps } from "../features/mcp/AiAppSteps.tsx";
 
 const TOKEN_NAME_MAX_LENGTH = 100;
 const CREATE_MODAL_ID = "mcp-create-token-modal";
@@ -85,6 +88,8 @@ export default function McpSettingsPage() {
   const [revokeTarget, setRevokeTarget] = useState<McpToken | null>(null);
   const [revokeGrantTarget, setRevokeGrantTarget] = useState<McpOAuthGrant | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showDeveloperSetup, setShowDeveloperSetup] = useState(tokens.length > 0);
+  const [aiAppId, setAiAppId] = useState<AiAppId>(AI_APP_OPTIONS[0].id);
 
   const isSubmitting = navigation.state === "submitting";
   const statusLoaded = status !== null;
@@ -129,6 +134,8 @@ export default function McpSettingsPage() {
     null,
     2,
   );
+
+  const guide = aiAppGuide(aiAppId, mcpEndpointUrl);
 
   const { current_page: currentPage, last_page: lastPage, total } = auditLogs.meta;
   const pastLastPage = auditLogs.data.length === 0 && total > 0;
@@ -203,14 +210,16 @@ export default function McpSettingsPage() {
           <s-divider />
 
           <s-stack gap="small-200">
-            <s-text color="subdued">Active tokens</s-text>
-            <s-text>{tokens.length}</s-text>
-          </s-stack>
-
-          <s-stack gap="small-200">
-            <s-text color="subdued">Connected OAuth clients</s-text>
+            <s-text color="subdued">Connected AI apps</s-text>
             <s-text>{status?.counts.active_oauth_grants ?? oauthGrants.length}</s-text>
           </s-stack>
+
+          {hasTokens && (
+            <s-stack gap="small-200">
+              <s-text color="subdued">Access tokens</s-text>
+              <s-text>{tokens.length}</s-text>
+            </s-stack>
+          )}
         </s-stack>
       </s-section>
 
@@ -257,87 +266,25 @@ export default function McpSettingsPage() {
             <SetupStep done={hasConsent} label="Authorize read-only data sharing" />
             <SetupStep
               done={hasTokens || hasOAuthGrants}
-              label="Connect a client: sign in from the client, or create a connection token"
+              label="Connect your AI app (steps below)"
             />
           </s-stack>
         </s-section>
       )}
 
-      {/* Tokens */}
-      <s-section>
-        <s-stack gap="base">
-          <SectionHeader heading="Connection tokens">
-            <s-button
-              variant="primary"
-              icon="plus"
-              commandFor={CREATE_MODAL_ID}
-              command="--show"
-              disabled={!canCreateToken || isSubmitting}
-            >
-              Generate token
-            </s-button>
-          </SectionHeader>
-
-          {!hasTokens ? (
-            <s-text color="subdued">
-              {canCreateToken
-                ? "No active tokens yet. Generate one to connect a client."
-                : "Tokens can be created once the Pro plan is active and data sharing is authorized."}
-            </s-text>
-          ) : (
-            <s-table>
-              <s-table-header-row>
-                <s-table-header>Name</s-table-header>
-                <s-table-header>Token</s-table-header>
-                <s-table-header>Created</s-table-header>
-                <s-table-header>Last used</s-table-header>
-                <s-table-header />
-              </s-table-header-row>
-              <s-table-body>
-                {tokens.map((token) => (
-                  <s-table-row key={token.id}>
-                    <s-table-cell>{token.name}</s-table-cell>
-                    <s-table-cell>
-                      <code>{token.token_prefix}…</code>
-                    </s-table-cell>
-                    <s-table-cell>{new Date(token.created_at).toLocaleDateString()}</s-table-cell>
-                    <s-table-cell>
-                      {token.last_used_at ? formatDateTime(token.last_used_at) : "Never"}
-                    </s-table-cell>
-                    <s-table-cell>
-                      <s-button
-                        tone="critical"
-                        variant="tertiary"
-                        commandFor={REVOKE_MODAL_ID}
-                        command="--show"
-                        disabled={isSubmitting}
-                        onClick={() => setRevokeTarget(token)}
-                      >
-                        Revoke
-                      </s-button>
-                    </s-table-cell>
-                  </s-table-row>
-                ))}
-              </s-table-body>
-            </s-table>
-          )}
-        </s-stack>
-      </s-section>
-
       {/* OAuth clients */}
       <s-section>
         <s-stack gap="base">
-          <SectionHeader heading="Connected AI clients" />
+          <SectionHeader heading="Connected AI apps" />
 
           {!hasOAuthGrants ? (
             <s-text color="subdued">
-              No AI clients connected by sign-in. Add the MCP server URL below to a client that
-              supports OAuth; it opens a page here so you can allow or deny it.
+              No AI apps connected yet. Follow the steps below to connect one.
             </s-text>
           ) : (
             <s-table>
               <s-table-header-row>
-                <s-table-header>Client</s-table-header>
+                <s-table-header>AI app</s-table-header>
                 <s-table-header>Approved by</s-table-header>
                 <s-table-header>Connected</s-table-header>
                 <s-table-header>Last token issued</s-table-header>
@@ -349,7 +296,6 @@ export default function McpSettingsPage() {
                     <s-table-cell>
                       <s-stack direction="inline" gap="small-200" alignItems="center">
                         <s-text>{grant.client_name}</s-text>
-                        <s-badge tone="info">OAuth</s-badge>
                       </s-stack>
                     </s-table-cell>
                     <s-table-cell>{grant.created_by_staff_ref}</s-table-cell>
@@ -366,7 +312,7 @@ export default function McpSettingsPage() {
                         disabled={isSubmitting}
                         onClick={() => setRevokeGrantTarget(grant)}
                       >
-                        Revoke
+                        Disconnect
                       </s-button>
                     </s-table-cell>
                   </s-table-row>
@@ -377,52 +323,161 @@ export default function McpSettingsPage() {
         </s-stack>
       </s-section>
 
-      {/* Client setup */}
+      {/* How to connect */}
       <s-section>
         <s-stack gap="base">
-          <SectionHeader heading="Connect a client">
-            <s-button icon="text-block" href="/app/mcp/prompts">
-              Prompt library
+          <SectionHeader heading="How to connect your AI app">
+            <s-button variant="tertiary" icon="question-circle" href="/app/mcp/help">
+              Help
             </s-button>
           </SectionHeader>
 
-          <s-stack gap="small-200">
-            <s-text color="subdued">Endpoint</s-text>
-            <s-stack direction="inline" gap="small" alignItems="center">
-              <s-box background="subdued" padding="small" borderRadius="base">
-                <code style={{ wordBreak: "break-all" }}>{mcpEndpointUrl}</code>
-              </s-box>
-              <s-button variant="tertiary" icon="clipboard" onClick={() => copyToClipboard(mcpEndpointUrl, "endpoint")}>
-                {copiedKey === "endpoint" ? "Copied" : "Copy"}
-              </s-button>
-            </s-stack>
+          {statusLoaded && !canUseMcp && (
+            <s-banner tone="info">Connecting an AI app needs the Pro plan.</s-banner>
+          )}
+
+          <s-select
+            label="Which AI app do you use?"
+            value={aiAppId}
+            onChange={(e: Event) => {
+              const value = (e.currentTarget as HTMLSelectElement | null)?.value;
+              const option = AI_APP_OPTIONS.find((o) => o.id === value);
+              if (option) setAiAppId(option.id);
+            }}
+          >
+            {AI_APP_OPTIONS.map((option) => (
+              <s-option key={option.id} value={option.id}>
+                {option.name}
+              </s-option>
+            ))}
+          </s-select>
+
+          <AiAppSteps
+            guide={guide}
+            connectionLink={mcpEndpointUrl}
+            copiedKey={copiedKey}
+            onCopy={copyToClipboard}
+          />
+
+          <s-stack direction="inline" gap="small" alignItems="center">
+            <s-text color="subdued">
+              Then ask a question, for example &quot;What were my top 5 products last month?&quot;
+            </s-text>
+            <s-button variant="tertiary" icon="text-block" href="/app/mcp/prompts">
+              More example questions
+            </s-button>
           </s-stack>
+        </s-stack>
+      </s-section>
 
-          <s-unordered-list>
-            <s-list-item>
-              <s-text type="strong">Config file clients:</s-text> paste the JSON below. Some
-              clients also need <code>&quot;type&quot;: &quot;http&quot;</code> in the server entry.
-            </s-list-item>
-            <s-list-item>
-              <s-text type="strong">Connector form clients:</s-text> enter the endpoint and add the
-              request header <code>Authorization: Bearer &lt;your token&gt;</code>. The endpoint must
-              be a public https address on port 443.
-            </s-list-item>
-          </s-unordered-list>
+      {/* Developer setup: token-based clients */}
+      <s-section>
+        <s-stack gap="base">
+          <SectionHeader heading="Advanced: developer setup">
+            <s-button
+              variant="tertiary"
+              icon={showDeveloperSetup ? "chevron-up" : "chevron-down"}
+              onClick={() => setShowDeveloperSetup((open) => !open)}
+            >
+              {showDeveloperSetup ? "Hide" : "Show"}
+            </s-button>
+          </SectionHeader>
 
-          <s-box background="subdued" padding="base" borderRadius="base">
-            <s-stack gap="small">
-              <s-stack direction="inline" justifyContent="space-between" alignItems="center">
-                <s-text color="subdued">JSON configuration</s-text>
-                <s-button variant="tertiary" icon="clipboard" onClick={() => copyToClipboard(clientConfig, "config")}>
-                  {copiedKey === "config" ? "Copied" : "Copy"}
+          <s-text color="subdued">
+            Only needed for tools that cannot sign in and use an access token instead, such as
+            command-line or self-hosted tools.
+          </s-text>
+
+          {showDeveloperSetup && (
+            <s-stack gap="large">
+            <s-stack gap="base">
+              <SectionHeader heading="Access tokens">
+                <s-button
+                  variant="primary"
+                  icon="plus"
+                  commandFor={CREATE_MODAL_ID}
+                  command="--show"
+                  disabled={!canCreateToken || isSubmitting}
+                >
+                  Generate token
                 </s-button>
-              </s-stack>
-              <pre style={{ overflowX: "auto", margin: 0 }}>
-                <code>{clientConfig}</code>
-              </pre>
+              </SectionHeader>
+
+              {!hasTokens ? (
+                <s-text color="subdued">
+                  {canCreateToken
+                    ? "No access tokens yet."
+                    : "Access tokens can be created once the Pro plan is active and data sharing is authorized."}
+                </s-text>
+              ) : (
+                <s-table>
+                  <s-table-header-row>
+                    <s-table-header>Name</s-table-header>
+                    <s-table-header>Token</s-table-header>
+                    <s-table-header>Created</s-table-header>
+                    <s-table-header>Last used</s-table-header>
+                    <s-table-header />
+                  </s-table-header-row>
+                  <s-table-body>
+                    {tokens.map((token) => (
+                      <s-table-row key={token.id}>
+                        <s-table-cell>{token.name}</s-table-cell>
+                        <s-table-cell>
+                          <code>{token.token_prefix}…</code>
+                        </s-table-cell>
+                        <s-table-cell>{new Date(token.created_at).toLocaleDateString()}</s-table-cell>
+                        <s-table-cell>
+                          {token.last_used_at ? formatDateTime(token.last_used_at) : "Never"}
+                        </s-table-cell>
+                        <s-table-cell>
+                          <s-button
+                            tone="critical"
+                            variant="tertiary"
+                            commandFor={REVOKE_MODAL_ID}
+                            command="--show"
+                            disabled={isSubmitting}
+                            onClick={() => setRevokeTarget(token)}
+                          >
+                            Revoke
+                          </s-button>
+                        </s-table-cell>
+                      </s-table-row>
+                    ))}
+                  </s-table-body>
+                </s-table>
+              )}
             </s-stack>
-          </s-box>
+
+              <s-stack gap="small">
+                <s-heading>Token setup</s-heading>
+                <s-unordered-list>
+                  <s-list-item>
+                    <s-text type="strong">Config file tools:</s-text> paste the JSON below. Some
+                    tools also need <code>&quot;type&quot;: &quot;http&quot;</code> in the server entry.
+                  </s-list-item>
+                  <s-list-item>
+                    <s-text type="strong">Connector form tools:</s-text> enter the connection link
+                    and add the request header <code>Authorization: Bearer &lt;your token&gt;</code>.
+                    The link must be a public https address on port 443.
+                  </s-list-item>
+                </s-unordered-list>
+
+                <s-box background="subdued" padding="base" borderRadius="base">
+                  <s-stack gap="small">
+                    <s-stack direction="inline" justifyContent="space-between" alignItems="center">
+                      <s-text color="subdued">JSON configuration</s-text>
+                      <s-button variant="tertiary" icon="clipboard" onClick={() => copyToClipboard(clientConfig, "config")}>
+                        {copiedKey === "config" ? "Copied" : "Copy"}
+                      </s-button>
+                    </s-stack>
+                    <pre style={{ overflowX: "auto", margin: 0 }}>
+                      <code>{clientConfig}</code>
+                    </pre>
+                  </s-stack>
+                </s-box>
+              </s-stack>
+            </s-stack>
+          )}
         </s-stack>
       </s-section>
 
@@ -478,7 +533,7 @@ export default function McpSettingsPage() {
       </s-section>
 
       {/* Dialogs */}
-      <s-modal id={CREATE_MODAL_ID} heading="Generate connection token" onHide={() => setTokenName("")}>
+      <s-modal id={CREATE_MODAL_ID} heading="Generate access token" onHide={() => setTokenName("")}>
         <s-text-field
           label="Token name"
           details="Helps you recognize where the token is used."
@@ -505,7 +560,7 @@ export default function McpSettingsPage() {
         </s-button>
       </s-modal>
 
-      <s-modal id={REVOKE_MODAL_ID} heading="Revoke token?" onHide={() => setRevokeTarget(null)}>
+      <s-modal id={REVOKE_MODAL_ID} heading="Revoke access token?" onHide={() => setRevokeTarget(null)}>
         <s-text>
           Clients using <s-text type="strong">{revokeTarget?.name ?? "this token"}</s-text> lose
           access immediately. This cannot be undone.
@@ -528,13 +583,13 @@ export default function McpSettingsPage() {
 
       <s-modal
         id={REVOKE_GRANT_MODAL_ID}
-        heading="Disconnect client?"
+        heading="Disconnect AI app?"
         onHide={() => setRevokeGrantTarget(null)}
       >
         <s-text>
-          <s-text type="strong">{revokeGrantTarget?.client_name ?? "This client"}</s-text> loses
-          access immediately, including any refresh it has stored. To use it again, connect it
-          from the client and allow it here.
+          <s-text type="strong">{revokeGrantTarget?.client_name ?? "This AI app"}</s-text> loses
+          access to your analytics immediately. To use it again, connect it from the AI app and
+          click Allow.
         </s-text>
         <s-button
           slot="primary-action"
@@ -556,8 +611,8 @@ export default function McpSettingsPage() {
 
       <s-modal id={WITHDRAW_MODAL_ID} heading="Withdraw authorization?">
         <s-text>
-          Every connection token and every connected AI client is revoked immediately. Clients
-          lose access until you authorize again and reconnect them.
+          Every connected AI app and access token loses access immediately. To use them again,
+          authorize data sharing and reconnect them.
         </s-text>
         <s-button
           slot="primary-action"
@@ -568,7 +623,7 @@ export default function McpSettingsPage() {
           disabled={isSubmitting}
           onClick={() => runIntent("withdraw_consent")}
         >
-          Withdraw and revoke tokens
+          Withdraw and disconnect all
         </s-button>
         <s-button slot="secondary-actions" commandFor={WITHDRAW_MODAL_ID} command="--hide">
           Cancel

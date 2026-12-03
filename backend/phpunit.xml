@@ -20,6 +20,10 @@
     <php>
         <ini name="memory_limit" value="512M"/>
         <env name="APP_ENV" value="testing" force="true"/>
+        <env name="APP_URL" value="http://localhost:8000" force="true"/>
+        <env name="MCP_PUBLIC_URL" value="http://localhost:8000/mcp" force="true"/>
+        <env name="MCP_OAUTH_REDIRECT_DOMAINS" value="https://connector.example,http://localhost" force="true"/>
+        <env name="TRUSTED_PROXIES" value="" force="true"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file" force="true"/>
         <env name="BCRYPT_ROUNDS" value="4" force="true"/>
         <env name="BROADCAST_CONNECTION" value="null" force="true"/>
