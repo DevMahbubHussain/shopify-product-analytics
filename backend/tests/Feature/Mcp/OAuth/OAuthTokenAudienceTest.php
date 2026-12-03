@@ -172,6 +172,7 @@ describe('OAuth grant resolution by subject', function (): void {
             'created_by_staff_ref' => 'staff-oauth',
             'resource' => 'https://mcp.example.test/mcp',
             'scopes' => ['mcp:use'],
+            'activated_at' => now(),
         ]);
     });
 
@@ -200,6 +201,7 @@ describe('OAuth grant resolution by subject', function (): void {
     it('rejects tokens that cannot be tied to an active matching grant', function (string $case): void {
         $jwt = match ($case) {
             'revoked grant' => tap(mintOAuthAccessToken($this->client, $this->grant->id), fn () => $this->grant->update(['revoked_at' => now()])),
+            'never activated' => tap(mintOAuthAccessToken($this->client, $this->grant->id), fn () => $this->grant->update(['activated_at' => null])),
             'revoked token' => mintOAuthAccessToken($this->client, $this->grant->id, revoked: true),
             'other client' => mintOAuthAccessToken(oauthTestClient(), $this->grant->id),
             'other resource' => tap(mintOAuthAccessToken($this->client, $this->grant->id), fn () => $this->grant->update(['resource' => 'https://other.example.test/mcp'])),
@@ -214,7 +216,7 @@ describe('OAuth grant resolution by subject', function (): void {
             ->assertStatus(401)
             ->assertJson(['error' => 'invalid_token']);
     })->with([
-        'revoked grant', 'revoked token', 'other client', 'other resource',
+        'revoked grant', 'never activated', 'revoked token', 'other client', 'other resource',
         'missing scope', 'no subject', 'non-uuid subject', 'unknown grant',
     ]);
 

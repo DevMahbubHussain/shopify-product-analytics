@@ -134,3 +134,12 @@ test('completion_token is a nullable text column for the encrypted one-time comp
         ->and($column->data_type)->toBe('text')
         ->and($column->is_nullable)->toBe('YES');
 });
+
+test('a shop_id index supports the tenant purge delete', function (): void {
+    $definition = DB::table('pg_indexes')
+        ->where('tablename', 'mcp_oauth_pending_authorizations')
+        ->where('indexname', 'mcp_oauth_pending_shop_idx')
+        ->value('indexdef');
+
+    expect($definition)->toContain('(shop_id)');
+});

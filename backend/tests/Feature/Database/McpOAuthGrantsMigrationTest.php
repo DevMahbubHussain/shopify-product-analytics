@@ -135,3 +135,44 @@ test('a pending authorization can produce at most one grant', function (): void 
         ->and(fn () => DB::table('mcp_oauth_grants')->insert(oauthGrantRow($shopId, ['pending_authorization_id' => $pendingId])))
         ->toThrow(QueryException::class, 'SQLSTATE[23505]');
 });
+
+test('activated_at is a nullable timestamptz(6) marking grants whose authorization completed', function (): void {
+    $column = DB::table('information_schema.columns')
+        ->where('table_name', 'mcp_oauth_grants')
+        ->where('column_name', 'activated_at')
+        ->first(['data_type', 'datetime_precision', 'is_nullable']);
+
+    expect($column)->not->toBeNull()
+        ->and($column->data_type)->toBe('timestamp with time zone')
+        ->and($column->datetime_precision)->toBe(6)
+        ->and($column->is_nullable)->toBe('YES');
+});
+
+test('the activation migration marks grants that already hold access tokens as activated', function (): void {
+    $shopId = installShop('grant-activation-backfill.myshopify.com');
+    $migration = require database_path('migrations/2026_11_25_051948_add_activated_at_to_mcp_oauth_grants.php');
+    $migration->down();
+
+    $clientId = (string) Str::uuid();
+    DB::table('oauth_clients')->insert([
+        'id' => $clientId, 'name' => 'Connector', 'secret' => null, 'redirect_uris' => '[]',
+        'grant_types' => '[]', 'revoked' => false, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+
+    $completed = oauthGrantRow($shopId, ['client_id' => $clientId, 'created_at' => '2026-11-30 10:00:00.123456+00']);
+    $abandoned = oauthGrantRow($shopId, ['client_id' => $clientId]);
+    DB::table('mcp_oauth_grants')->insert([$completed, $abandoned]);
+    DB::table('oauth_access_tokens')->insert([
+        'id' => Str::random(80), 'user_id' => $completed['id'], 'client_id' => $clientId,
+        'revoked' => false, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+
+    $migration->up();
+
+    $activated = DB::table('mcp_oauth_grants')
+        ->selectRaw("id, to_char(activated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS activated")
+        ->pluck('activated', 'id');
+
+    expect($activated[$completed['id']])->toBe('2026-11-30 10:00:00.123456')
+        ->and($activated[$abandoned['id']])->toBeNull();
+});

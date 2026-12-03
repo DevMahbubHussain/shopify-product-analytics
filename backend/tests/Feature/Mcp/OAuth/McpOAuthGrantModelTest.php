@@ -87,3 +87,30 @@ it('keeps microseconds on its timestamps', function (): void {
 
     expect($micros)->toBe('123456');
 });
+
+it('is connected only once activated and while not revoked', function (): void {
+    $shopId = installShop('grant-connected.myshopify.com');
+    $now = CarbonImmutable::parse('2026-12-03 12:00:00.654321', 'UTC');
+
+    $connected = oauthGrant($shopId, ['activated_at' => $now]);
+    $abandoned = oauthGrant($shopId);
+    $revoked = oauthGrant($shopId, ['activated_at' => $now, 'revoked_at' => $now]);
+    $revokedBeforeActivation = oauthGrant($shopId, ['revoked_at' => $now]);
+
+    expect(McpOAuthGrant::query()->connected()->pluck('id')->all())->toBe([$connected->id])
+        ->and($connected->fresh()?->isConnected())->toBeTrue()
+        ->and($abandoned->fresh()?->isConnected())->toBeFalse()
+        ->and($revoked->fresh()?->isConnected())->toBeFalse()
+        ->and($revokedBeforeActivation->fresh()?->isConnected())->toBeFalse()
+        ->and($connected->fresh()?->activated_at)->toBeInstanceOf(CarbonImmutable::class)
+        ->and(DB::table('mcp_oauth_grants')->where('id', $connected->id)->value(DB::raw("to_char(activated_at AT TIME ZONE 'UTC', 'US')")))->toBe('654321');
+});
+
+it('keeps active() meaning not revoked, so revocation still reaches abandoned grants', function (): void {
+    $shopId = installShop('grant-active-scope.myshopify.com');
+
+    $abandoned = oauthGrant($shopId);
+    oauthGrant($shopId, ['revoked_at' => now()]);
+
+    expect(McpOAuthGrant::query()->active()->pluck('id')->all())->toBe([$abandoned->id]);
+});

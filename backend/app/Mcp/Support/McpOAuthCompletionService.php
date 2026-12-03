@@ -73,6 +73,8 @@ final readonly class McpOAuthCompletionService
             return $this->errors->forAuthorizationRequest($authRequest, 'access_denied', $refusal ?? 'The connection was not approved.');
         }
 
+        $grant->forceFill(['activated_at' => CarbonImmutable::now()])->save();
+
         $authRequest->setUser(new BridgeUser($grant->id));
         $authRequest->setAuthorizationApproved(true);
 

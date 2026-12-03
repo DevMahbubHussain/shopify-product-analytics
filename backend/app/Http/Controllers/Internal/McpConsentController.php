@@ -7,7 +7,9 @@ namespace App\Http\Controllers\Internal;
 use App\Http\Controllers\Internal\Concerns\ResolvesTenantShop;
 use App\Http\Requests\Internal\McpConsentRequest;
 use App\Http\Resources\Mcp\McpConsentResource;
+use App\Mcp\Support\McpOAuthGrantRevoker;
 use App\Models\McpConsent;
+use App\Models\McpOAuthGrant;
 use App\Models\McpToken;
 use App\Models\Shop;
 use App\Services\HistoryStartResolver;
@@ -26,6 +28,7 @@ final class McpConsentController
     public function __construct(
         private readonly PlanEntitlementService $planService,
         private readonly HistoryStartResolver $historyStart,
+        private readonly McpOAuthGrantRevoker $grantRevoker,
     ) {}
 
     public function status(Request $request): JsonResponse
@@ -44,6 +47,10 @@ final class McpConsentController
             ->where('shop_id', $shop->id)
             ->active()
             ->count();
+        $activeGrantsCount = McpOAuthGrant::query()
+            ->where('shop_id', $shop->id)
+            ->connected()
+            ->count();
 
         return new JsonResponse(
             [
@@ -57,7 +64,7 @@ final class McpConsentController
                 ],
                 'counts' => [
                     'active_tokens' => $activeTokensCount,
-                    'active_oauth_grants' => 0,
+                    'active_oauth_grants' => $activeGrantsCount,
                 ],
                 'store' => [
                     'timezone' => $shop->timezone ?? 'UTC',
@@ -119,7 +126,7 @@ final class McpConsentController
 
         /** @var list<string> $tokenHashes */
         $tokenHashes = DB::transaction(
-            static function () use ($shop): array {
+            function () use ($shop): array {
                 $now = CarbonImmutable::now();
 
                 $hashes = McpToken::query()
@@ -137,6 +144,8 @@ final class McpConsentController
                     ->where('shop_id', $shop->id)
                     ->active()
                     ->update(['revoked_at' => McpToken::microsecondTimestamp($now)]);
+
+                $this->grantRevoker->revokeAllForShop($shop->id, $now);
 
                 return $hashes;
             }, 5

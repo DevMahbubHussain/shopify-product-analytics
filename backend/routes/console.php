@@ -27,3 +27,7 @@ Schedule::command('model:prune', ['--model' => [McpAuditLog::class]])
 Schedule::command('model:prune', ['--model' => [McpOAuthPendingAuthorization::class]])
     ->daily()
     ->withoutOverlapping();
+
+Schedule::command('passport:purge')
+    ->daily()
+    ->withoutOverlapping();
