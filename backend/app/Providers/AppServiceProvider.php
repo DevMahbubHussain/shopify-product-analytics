@@ -6,21 +6,39 @@ namespace App\Providers;
 
 use App\Enums\PlanTier;
 use App\Mcp\Support\McpPrincipal;
+use Carbon\CarbonInterval;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Passport\Passport;
 
 class AppServiceProvider extends ServiceProvider
 {
-    public function register(): void {}
+    public function register(): void
+    {
+        Passport::ignoreRoutes();
+    }
 
     public function boot(): void
     {
+        Passport::tokensExpireIn(CarbonInterval::hour());
+        Passport::refreshTokensExpireIn(CarbonInterval::days(30));
+
         RateLimiter::for(
             's2s-ingestion', fn (Request $request): Limit => Limit::perMinute((int) config('services.s2s.ingestion_per_minute'))
                 ->by((string) $request->attributes->get('shop_domain'))
         );
+
+        RateLimiter::for('mcp-oauth', static function (Request $request): Limit {
+            $ip = (string) $request->ip();
+
+            return match (true) {
+                $request->is('oauth/register') => Limit::perMinute(10)->by('mcp-oauth:register:'.$ip),
+                $request->is('oauth/authorize') => Limit::perMinute(30)->by('mcp-oauth:authorize:'.$ip),
+                default => Limit::perMinute(60)->by('mcp-oauth:'.$ip),
+            };
+        });
 
         RateLimiter::for(
             'mcp', static function (Request $request): array {

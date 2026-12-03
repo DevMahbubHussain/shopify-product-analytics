@@ -10,6 +10,7 @@ use App\Http\Controllers\Exports\ProductExportController;
 use App\Http\Controllers\Internal\IngestionController;
 use App\Http\Controllers\Internal\McpAuditLogController;
 use App\Http\Controllers\Internal\McpConsentController;
+use App\Http\Controllers\Internal\McpOAuthApprovalController;
 use App\Http\Controllers\Internal\McpTokenController;
 use App\Http\Controllers\Internal\SubscriptionStatusController;
 use App\Http\Controllers\Internal\SyncStatusController;
@@ -123,6 +124,14 @@ Route::prefix('/internal/v1')->middleware('s2s')->group(
                 Route::delete('connections/{id}', [McpTokenController::class, 'destroy'])->whereUuid('id');
 
                 Route::get('audit-logs', [McpAuditLogController::class, 'index']);
+
+                Route::prefix('oauth')->controller(McpOAuthApprovalController::class)->group(
+                    function (): void {
+                        Route::get('pending/{id}', 'show');
+                        Route::post('approve', 'approve');
+                        Route::post('deny', 'deny');
+                    }
+                );
             }
         );
 
