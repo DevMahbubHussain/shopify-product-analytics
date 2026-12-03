@@ -211,18 +211,24 @@ Errors go back to the client's `redirect_uri` only when that URI is trusted (RFC
 ```
 Merchant browser                 Shopify Admin (React Router)            Laravel
       │  opens admin.shopify.com/…/app/mcp/authorize?request={id}
-      │─────────────────────────────▶│
-      │                              │ App Bridge session token: shop, sub
+      │─────────────────────────────▶│ routes/app.mcp_.authorize.tsx
+      │                              │ authenticate.admin(): shop, sessionToken.sub
       │                              │ GET /internal/v1/mcp/oauth/pending/{id}  (signed)
       │                              │──────────────────────────────────────────▶│ pending + eligibility
       │      consent screen          │◀──────────────────────────────────────────│
+      │  (optional) Grant data sharing│ POST /internal/v1/mcp/consent  (signed)
+      │─────────────────────────────▶│──────────────────────────────────────────▶│ consent recorded
       │  Allow / Deny                │ POST /internal/v1/mcp/oauth/approve|deny  (signed)
       │─────────────────────────────▶│ {pending_id, staff_ref = sub}
       │                              │──────────────────────────────────────────▶│ lock, decide, grant
       │                              │◀──────────────── {complete_url} ──────────│
-      │  top-level redirect to complete_url → code issued (§8.7)                │
-      │──────────────────────────────────────────────────────────────────────────▶│
+      │                              │ complete_url checked (https, path, request id, token)
+      │  App Bridge open(complete_url, "_top"): whole window leaves Admin
+      │──────────────────────────────────────────────────────────────────────────▶│ cookie + token → code (§8.7)
+      │◀──────────── 302 to client redirect_uri: code | access_denied, state, iss ─│
 ```
+
+The Shopify app side (page states, eligibility, inline data-sharing grant, error messages, completion-URL checks) is described in `06_polaris_ui_architecture.md` §3.
 
 ### 8.2 Components
 
@@ -524,7 +530,6 @@ A live run over HTTP against the development server (register → authorize → 
 | Item | Notes |
 |---|---|
 | Never-completed grants | Harmless (not connected, not listed, revoked on withdrawal/uninstall) but kept forever; optional cleanup with pending pruning. Decide whether to drop the unused `oauth_access_token_id` |
-| Consent screen | Embedded `/app/mcp/authorize?request=` route in the Shopify app: client name, redirect host prominently, data shared, Allow / Deny |
 
 ---
 

@@ -409,6 +409,117 @@ describe("app.mcp server handlers", () => {
     }
   });
 
+  const auditPage = {
+    data: [],
+    meta: { current_page: 1, last_page: 1, per_page: 25, total: 0 },
+  };
+  const oauthGrant = {
+    id: tokenUuid,
+    client_name: "Connector",
+    created_by_staff_ref: staffSub,
+    scopes: ["mcp:use"],
+    created_at: "2026-12-03T10:41:00+00:00",
+    last_token_issued_at: "2026-12-03T10:42:00+00:00",
+  };
+
+  it("loadMcpData returns the shop's OAuth connections next to its tokens", async () => {
+    const stub = stubFetch((url) => {
+      if (url.includes("/mcp/status")) return new Response("down", { status: 503 });
+      if (url.includes("/mcp/connections")) return Response.json({ tokens: [], oauth_grants: [oauthGrant] });
+      return Response.json(auditPage);
+    });
+    try {
+      const backend = new BackendClient({ baseUrl: "http://backend:8000", secret });
+      const data = await loadMcpData(backend, shop, { page: 1 });
+
+      assert.deepEqual(data.oauthGrants, [oauthGrant]);
+      assert.deepEqual(data.tokens, []);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("loadMcpData reports a failed connections load with no tokens or OAuth connections", async () => {
+    const stub = stubFetch((url) => {
+      if (url.includes("/mcp/connections")) return new Response("down", { status: 503 });
+      if (url.includes("/mcp/status")) return Response.json({ has_consent: false });
+      return Response.json(auditPage);
+    });
+    try {
+      const backend = new BackendClient({ baseUrl: "http://backend:8000", secret });
+      const data = await loadMcpData(backend, shop, { page: 1 });
+
+      assert.deepEqual(data.oauthGrants, []);
+      assert.deepEqual(data.tokens, []);
+      assert.deepEqual(data.loadErrors, ["connections"]);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("revoke_oauth_grant disconnects an OAuth client through the connections endpoint", async () => {
+    const urls: string[] = [];
+    const methods: string[] = [];
+    const stub = stubFetch((url, init) => {
+      urls.push(url);
+      methods.push(init?.method ?? "GET");
+      return Response.json({ status: "revoked", message: "Connection revoked successfully." });
+    });
+    try {
+      const backend = new BackendClient({ baseUrl: "http://backend:8000", secret });
+      const formData = new FormData();
+      formData.set("intent", "revoke_oauth_grant");
+      formData.set("grantId", tokenUuid);
+
+      const result = await handleMcpAction(backend, shop, staffSub, formData);
+
+      assert.equal(result.success, true);
+      assert.match(result.message ?? "", /can no longer access/);
+      assert.deepEqual(methods, ["DELETE"]);
+      assert.match(urls[0], new RegExp(`/internal/v1/mcp/connections/${tokenUuid}$`));
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("revoke_oauth_grant rejects a missing or malformed id without calling the backend", async () => {
+    const stub = stubFetch(() => Response.json({ status: "revoked" }));
+    try {
+      const backend = new BackendClient({ baseUrl: "http://backend:8000", secret });
+
+      for (const grantId of ["", "abc"]) {
+        const formData = new FormData();
+        formData.set("intent", "revoke_oauth_grant");
+        formData.set("grantId", grantId);
+        const result = await handleMcpAction(backend, shop, staffSub, formData);
+        assert.equal(result.success, false);
+      }
+
+      assert.equal(stub.bodies.length, 0);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("explains a 404 when the OAuth connection was already revoked", async () => {
+    const stub = stubFetch(() =>
+      Response.json({ error: "not_found", error_description: "Token not found or already revoked." }, { status: 404 }),
+    );
+    try {
+      const backend = new BackendClient({ baseUrl: "http://backend:8000", secret });
+      const formData = new FormData();
+      formData.set("intent", "revoke_oauth_grant");
+      formData.set("grantId", tokenUuid);
+
+      const result = await handleMcpAction(backend, shop, staffSub, formData);
+
+      assert.equal(result.success, false);
+      assert.equal(result.error, "Token not found or already revoked.");
+    } finally {
+      stub.restore();
+    }
+  });
+
   it("parseAuditPage falls back to 1 for missing, invalid or non-positive values", () => {
     assert.equal(parseAuditPage(null), 1);
     assert.equal(parseAuditPage("abc"), 1);

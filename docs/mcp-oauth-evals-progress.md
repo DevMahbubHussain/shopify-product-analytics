@@ -1,7 +1,7 @@
 # MCP Phase 5 (OAuth + Evals) — Progress & Resume Point
 
-Working notes for branch `mcp-oauth-evals` (cut from `ai-mcp-base`). Last updated 2026-12-03.
-**Steps 16–35 merged into `ai-mcp-base` (`5d23a07`). Revocation R1–R11 + follow-ups F1–F2 done 2026-12-03 (suite 794 passed; Pint clean; doc 07 §11 current). Next: gateway consent screen (`/app/mcp/authorize?request=`), approve/deny calls, OAuth rows in the connections table; then evals.**
+Working notes for Phase 5 branches (`mcp-oauth-evals`, then `mcp-oauth-consent`, both cut from `ai-mcp-base`). Last updated 2026-12-03.
+**Steps 16–35 merged (`5d23a07`); revocation R1–R11 + F1–F2 merged (`cd7f2f6`). Shopify app consent screen G1–G8 done on `mcp-oauth-consent` 2026-12-03 (gateway 298 passed; typecheck, lint, build clean; live dev-store flow verified). Next: eval suite (`McpEvalAgent`, 40–60 golden questions) and rewrite of doc 08.**
 
 ---
 
@@ -87,7 +87,7 @@ Fix in order: all High, then Medium, then Low. Each fix is still one file per st
 | L4 | `051941` adds `resource NOT NULL` without default (fails on non-empty table); its `down()` fails with null token ids; `051942` `down()` zeroes `user_id`; no index on `oauth_access_token_id` | **Done.** `051941` now adds `resource` nullable, backfills `mcp.public_url`, then sets NOT NULL; its `down()` refuses while grants have null token ids. `051942` `down()` refuses while any `user_id` is set (no more zeroing). Token-id index unnecessary since H4. Test: `McpOAuthMigrationSafetyTest` |
 | L5 | Step 18 must `unserialize` `auth_request` with an explicit `allowed_classes` list | **Done (helper).** `McpOAuthPendingAuthorization::authorizationRequest()` unserializes with `allowed_classes` = League `AuthorizationRequest`, Passport Bridge `Client`, `Scope`; wraps `TypeError` from typed properties; rejects incomplete classes, scalars, garbage. **Step 19 must use it** |
 | L7 | Prune query (`expires_at < now - 24h`) cannot use the `(status, expires_at)` index → seq scan (`EXPLAIN ANALYZE` 2026-12-03, near-empty table) | **Done.** `051945` index `mcp_oauth_pending_expires_idx`. Benchmark (`tests/Feature/Performance/McpOAuthPendingPruneBenchmarkTest.php`, 20,000 rows, 200 stale, natural planner): index scan, no seq scan, prune < 1 s |
-| L6 | DCR `client_name` is self-asserted | **Done (Laravel side).** Control, format and bidi characters (`\p{Cc}`, `\p{Cf}`, e.g. U+202E) stripped from `client_name`; empty → redirect host. **Open:** gateway consent screen must show redirect host prominently (Steps 26–29) |
+| L6 | DCR `client_name` is self-asserted | **Done (Laravel side).** Control, format and bidi characters (`\p{Cc}`, `\p{Cf}`, e.g. U+202E) stripped from `client_name`; empty → redirect host. **Done (gateway, G3):** consent screen shows the redirect host in a warning banner |
 
 ### Recommendation applied (2026-12-03)
 - League errors raised without a redirect (missing `code_challenge`, missing `response_type`, unsupported response type) are now redirected to the client **only** after `App\Mcp\Support\OAuthErrorRedirect` re-verifies the client is active and the redirect URI is registered (League `RedirectUriValidator`; single registered URI when omitted). `invalid_client` never redirects. `unsupported_grant_type` is reported as `unsupported_response_type` (RFC 6749 §4.1.2.1).
@@ -109,8 +109,8 @@ Fix in order: all High, then Medium, then Low. Each fix is still one file per st
 | ~~20–21~~ | Middleware | Done as H4 |
 | ~~22~~ | Passport routes | Done as M2 |
 | ~~R1–R11~~ | Revocation | **Done 2026-12-03** (TDD pairs; table below) |
-| 26–29 | Gateway | Client approve/deny; embedded `/app/mcp/authorize?request=` consent page (client name, redirect host, data shared); OAuth badge in connections table |
-| 30 | End-to-end test | pending → approve → complete → `/oauth/token` with PKCE → `/mcp` 200; wrong resource or revoked grant → 401 |
+| ~~26–29~~ | Gateway | **Done as G1–G8** (table below) |
+| ~~30~~ | End-to-end test | **Done**: automated in `OAuthCompleteControllerTest` / `McpOAuthGrantRevokerTest`; live in the development store (G3, G6) |
 | 31+ | Evals | `McpEvalAgent` harness, fixture store, 40–60 golden questions, `::fake()` unit tests; excluded from default test run |
 | last | Docs | Rewrite `07`/`08` (no third-party/model names, C3); add the missing prompt-library section to `06_polaris_ui_architecture.md`; feature explainer |
 
@@ -133,6 +133,20 @@ Fix in order: all High, then Medium, then Low. Each fix is still one file per st
 | R11 | — | doc 07 (§4.2, §8.7, §9, §10.2, §10.4, new §11, §12–§15), this file | |
 
 Follow-ups: **F1 done** — migration `051949` `mcp_oauth_pending_shop_idx (shop_id)`; **F2 done** — daily `passport:purge` in `routes/console.php` (`ScheduledPruningTest`). Still open: never-completed grants kept forever (harmless); `oauth_access_token_id` unused.
+
+### Consent screen pairs (branch `mcp-oauth-consent`, 2026-12-03)
+
+| Step | Test | Code | Result |
+|---|---|---|---|
+| 0 | — | — | shopify.dev: App Bridge `open(url, "_top")` leaves Admin (Navigation API); `s-button` click event, tones `auto/neutral/critical`; `s-badge` tones incl. `caution`. Admin deep link path mapping not documented → verified live |
+| G1 | `features/mcp/mcpOAuthClient.server.test.ts` (8) | `features/mcp/mcpOAuthClient.server.ts` | Pending/approve/deny calls; UUID guard; completion-URL check |
+| G2 | `routes/app.mcp_.authorize.server.test.ts` (11) | `routes/app.mcp_.authorize.server.ts` | Page states; approve/deny/grant_consent; merchant errors |
+| G3 | — | `routes/app.mcp_.authorize.tsx` | Consent UI; redirect-host warning; inline data-sharing grant; top-window redirect. Live: Admin deep link loads, Allow → code + state + iss → token → `/mcp` 200 (6 tools) |
+| G4 | `features/mcp/mcpClient.server.test.ts` | `features/mcp/mcpClient.server.ts` | `McpOAuthGrant`; `oauth_grants` defaults to `[]` |
+| G5 | `routes/app.mcp.test.ts` | `routes/app.mcp.server.ts` + new `features/mcp/mcpErrors.server.ts` (shared with G2) | `oauthGrants`; `revoke_oauth_grant` |
+| G6 | — | `routes/app.mcp.tsx` | Connected AI clients table, disconnect modal, counts, checklist, withdraw text. Live: revoke → grant + Passport rows revoked, old token 401, refresh `invalid_grant` |
+| G7 | — | `docs/laravel-mcp/06_polaris_ui_architecture.md` | §2.4, new §3 consent screen, new §4 prompt library, §5/§6 updated |
+| G8 | — | doc 07 §8.1/§14, this file | |
 
 ## 6. Verified Facts (C1) to Reuse
 
