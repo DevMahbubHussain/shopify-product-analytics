@@ -18,6 +18,8 @@ const SHARED_DATA = [
   "Sync status and the date range of imported history",
 ];
 
+const HELP_PATH = "/app/mcp/help";
+
 const NOT_SHARED = "No customer details, no access tokens, and no ability to change products, orders or inventory.";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -53,19 +55,19 @@ export default function McpAuthorizePage() {
   };
 
   return (
-    <s-page heading="Connect an AI client">
+    <s-page heading="Connect an AI app">
       <s-link slot="breadcrumb-actions" href="/app/mcp">
         AI & MCP
       </s-link>
 
       {actionData && "error" in actionData && (
         <s-banner heading="The request could not be completed" tone="critical">
-          {actionData.error}
+          {actionData.error} <s-link href={HELP_PATH}>Need help?</s-link>
         </s-banner>
       )}
 
       {redirectTo && (
-        <s-banner heading="Returning to your AI client" tone="info">
+        <s-banner heading="Returning to your AI app" tone="info">
           Your browser is leaving Shopify admin to finish the connection.
         </s-banner>
       )}
@@ -88,20 +90,20 @@ function ConsentBody({
     case "invalid":
       return (
         <StateMessage heading="Invalid authorization link" tone="critical">
-          Start the connection again from your AI client.
+          Start the connection again from your AI app.
         </StateMessage>
       );
     case "not_found":
       return (
         <StateMessage heading="Request not found" tone="critical">
           This authorization request was not found for this store. Make sure you are signed in to the store you
-          entered, then start the connection again from your AI client.
+          entered, then start the connection again from your AI app.
         </StateMessage>
       );
     case "expired":
       return (
         <StateMessage heading="Request expired" tone="warning">
-          Authorization requests are valid for 10 minutes. Start the connection again from your AI client.
+          Authorization requests are valid for 10 minutes. Start the connection again from your AI app.
         </StateMessage>
       );
     case "error":
@@ -130,9 +132,12 @@ function StateMessage({
 }) {
   return (
     <s-section>
-      <s-banner heading={heading} tone={tone}>
-        {children}
-      </s-banner>
+      <s-stack gap="base">
+        <s-banner heading={heading} tone={tone}>
+          {children}
+        </s-banner>
+        <s-link href={HELP_PATH}>Need help connecting?</s-link>
+      </s-stack>
     </s-section>
   );
 }
@@ -152,7 +157,7 @@ function ClientSummary({ pending }: { pending: PendingAuthorization }) {
           ))}
         </s-unordered-list>
 
-        <s-heading>Data the client can read</s-heading>
+        <s-heading>Data the AI app can read</s-heading>
         <s-unordered-list>
           {SHARED_DATA.map((item) => (
             <s-list-item key={item}>{item}</s-list-item>
@@ -161,8 +166,8 @@ function ClientSummary({ pending }: { pending: PendingAuthorization }) {
         <s-text color="subdued">{NOT_SHARED}</s-text>
 
         <s-text color="subdued">
-          This request expires at {formatTime(pending.expires_at)}. You can revoke the connection at any time from
-          AI & MCP.
+          This request expires at {formatTime(pending.expires_at)}. You can disconnect it at any time from AI &
+          MCP.
         </s-text>
       </s-stack>
     </s-section>
@@ -189,7 +194,7 @@ function ReadyRequest({
       {!eligibility.plan_allows_mcp && (
         <s-section>
           <s-banner heading="Your plan does not include AI connections" tone="warning">
-            Upgrade to Pro to connect AI clients. You can still deny this request.
+            Upgrade to Pro to connect AI apps. You can still deny this request.
           </s-banner>
           <s-link href="/app/pricing">View plans</s-link>
         </s-section>
@@ -199,8 +204,8 @@ function ReadyRequest({
         <s-section heading="Data-sharing authorization required">
           <s-stack gap="base">
             <s-text>
-              Before any AI client can read your analytics, authorize data sharing for this store. You can withdraw it
-              at any time, which disconnects every client.
+              Before any AI app can read your analytics, authorize data sharing for this store. You can withdraw it at
+              any time, which disconnects every AI app.
             </s-text>
             <s-button disabled={busy} onClick={() => onIntent("grant_consent", pending.id)}>
               Grant data-sharing authorization
@@ -241,7 +246,7 @@ function DecidedRequest({
     return (
       <s-section>
         <s-banner heading="Connection already finished" tone="info">
-          This request has been completed. Manage connected clients from AI & MCP.
+          This request has been completed. Manage connected AI apps from AI & MCP.
         </s-banner>
       </s-section>
     );

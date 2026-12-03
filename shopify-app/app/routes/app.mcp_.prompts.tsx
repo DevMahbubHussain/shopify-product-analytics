@@ -66,7 +66,7 @@ export default function PromptLibraryPage() {
           <s-stack gap="base">
             <s-text>
               {data.reason === "plan"
-                ? "Prompts for AI clients are part of the Pro plan."
+                ? "Prompts for AI apps are part of the Pro plan."
                 : "Authorize read-only data sharing on the AI & MCP page to use these prompts."}
             </s-text>
             <s-button variant="primary" href={data.reason === "plan" ? "/app/pricing" : "/app/mcp"}>

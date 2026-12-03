@@ -188,7 +188,7 @@ export async function handleMcpAction(
         await revokeMcpToken(backend, shop, grantId);
         return {
           success: true,
-          message: "Connection revoked. The AI client can no longer access your analytics.",
+          message: "AI app disconnected. It can no longer access your analytics.",
         };
       }
 

@@ -33,7 +33,15 @@ final class OAuthAuthorizeController extends Controller
 
     private const int BROWSER_BINDING_LENGTH = 64;
 
-    private const string INVALID_STORE_MESSAGE = 'Enter your store\'s myshopify.com domain, for example my-store.myshopify.com.';
+    public const string STORE_COOKIE = 'mcp_oauth_store';
+
+    private const int STORE_COOKIE_DAYS = 365;
+
+    private const int STORE_INPUT_MAX_LENGTH = 255;
+
+    private const string INVALID_STORE_MESSAGE = 'We could not recognize that store. Enter its Shopify address, for example my-store or my-store.myshopify.com, or paste a link from your Shopify admin.';
+
+    private const string DISPLAY_NAME_MESSAGE = 'That looks like your store\'s display name. Enter its Shopify address instead, for example my-store. You can see it in your browser\'s address bar in Shopify admin: admin.shopify.com/store/my-store.';
 
     public function __construct(
         private readonly AuthorizationServer $server,
@@ -68,8 +76,8 @@ final class OAuthAuthorizeController extends Controller
             return $this->errors->forAuthorizationRequest($authRequest, 'invalid_request', 'PKCE with code_challenge_method=S256 is required.');
         }
 
-        $resource = $request->query('resource');
         $expectedResource = rtrim($this->requiredConfig('mcp.public_url'), '/');
+        $resource = $request->query->has('resource') ? $request->query('resource') : $expectedResource;
 
         if (! is_string($resource) || rtrim($resource, '/') !== $expectedResource) {
             return $this->errors->forAuthorizationRequest($authRequest, 'invalid_target', 'A valid resource matching the MCP endpoint is required.');
@@ -85,7 +93,7 @@ final class OAuthAuthorizeController extends Controller
             'expires_at' => CarbonImmutable::now()->addMinutes(self::PENDING_TTL_MINUTES),
         ]);
 
-        return $this->shopPromptResponse($pending)
+        return $this->shopPromptResponse($pending, $this->rememberedStore($request))
             ->withCookie($this->browserBindingCookie($request, $browserBinding));
     }
 
@@ -106,17 +114,58 @@ final class OAuthAuthorizeController extends Controller
         }
 
         $input = $request->input('shop_domain');
-        $store = is_string($input) && mb_strlen($input) <= 255 ? ShopifyStoreDomain::fromInput($input) : null;
+        $store = $this->storeFrom($input);
 
         if ($store === null) {
+            $message = $this->invalidStoreMessage($input);
+
             if ($request->expectsJson()) {
-                throw ValidationException::withMessages(['shop_domain' => [self::INVALID_STORE_MESSAGE]]);
+                throw ValidationException::withMessages(['shop_domain' => [$message]]);
             }
 
-            return $this->shopPromptResponse($pending, is_string($input) ? $input : '', self::INVALID_STORE_MESSAGE, 422);
+            return $this->shopPromptResponse($pending, is_string($input) ? $input : '', $message, 422);
         }
 
-        return redirect()->away($this->approvalUrl($store, $pending));
+        return redirect()->away($this->approvalUrl($store, $pending))
+            ->withCookie($this->storeCookie($request, $store));
+    }
+
+    private function storeFrom(mixed $input): ?ShopifyStoreDomain
+    {
+        return is_string($input) && mb_strlen($input) <= self::STORE_INPUT_MAX_LENGTH
+            ? ShopifyStoreDomain::fromInput($input)
+            : null;
+    }
+
+    /**
+     * Shopify settings label the display name "Store name", so a value with inner spaces is almost always that.
+     */
+    private function invalidStoreMessage(mixed $input): string
+    {
+        return is_string($input) && preg_match('/\S\s+\S/u', $input) === 1
+            ? self::DISPLAY_NAME_MESSAGE
+            : self::INVALID_STORE_MESSAGE;
+    }
+
+    private function rememberedStore(Request $request): string
+    {
+        return $this->storeFrom($request->cookie(self::STORE_COOKIE))?->storeSlug ?? '';
+    }
+
+    /**
+     * Pre-fills the store on later connections from this browser; it never decides where approval happens.
+     */
+    private function storeCookie(Request $request, ShopifyStoreDomain $store): Cookie
+    {
+        return Cookie::create(
+            name: self::STORE_COOKIE,
+            value: $store->storeSlug,
+            expire: CarbonImmutable::now()->addDays(self::STORE_COOKIE_DAYS),
+            path: '/oauth',
+            secure: $request->isSecure() || app()->isProduction(),
+            httpOnly: true,
+            sameSite: Cookie::SAMESITE_LAX,
+        );
     }
 
     private function redirectHost(AuthorizationRequestInterface $authRequest): string
@@ -191,7 +240,7 @@ final class OAuthAuthorizeController extends Controller
         $pendingId = e($pending->id);
         $clientName = e($pending->client_name);
         $value = e($shopDomain);
-        $errorHtml = $error === null ? '' : '<p id="shop_domain_error" role="alert">'.e($error).'</p>';
+        $errorHtml = $error === null ? '' : '<p id="shop_domain_error" class="error" role="alert">'.e($error).'</p>';
 
         $html = <<<HTML
 <!DOCTYPE html>
@@ -199,17 +248,30 @@ final class OAuthAuthorizeController extends Controller
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Connect Store</title>
+    <title>Connect your store</title>
+    <style>
+        body { margin: 0; background: #f1f1f1; color: #303030; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        main { box-sizing: border-box; max-width: 440px; margin: 48px auto; padding: 24px; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+        h1 { margin: 0 0 8px; font-size: 20px; }
+        p { margin: 0 0 16px; color: #616161; }
+        label { display: block; margin-bottom: 4px; font-weight: 600; }
+        input[type="text"] { box-sizing: border-box; width: 100%; padding: 10px 12px; font-size: 16px; border: 1px solid #8a8a8a; border-radius: 8px; }
+        .hint { margin: 6px 0 0; font-size: 13px; }
+        .error { margin: 8px 0 0; color: #8e0b21; }
+        button { width: 100%; margin-top: 20px; padding: 12px; font-size: 16px; font-weight: 600; color: #fff; background: #303030; border: 0; border-radius: 8px; cursor: pointer; }
+        @media (max-width: 480px) { main { margin: 0; min-height: 100vh; border-radius: 0; box-shadow: none; } }
+    </style>
 </head>
 <body>
     <main>
-        <h1>Connect {$clientName}</h1>
-        <p>Enter your store domain to continue authorization in your store admin.</p>
+        <h1>Connect {$clientName} to your store</h1>
+        <p>Next, your Shopify admin opens so you can review and allow the connection.</p>
         <form method="POST" action="{$action}">
             <input type="hidden" name="_token" value="{$token}">
             <input type="hidden" name="pending_id" value="{$pendingId}">
-            <label for="shop_domain">Store domain</label>
-            <input id="shop_domain" type="text" name="shop_domain" value="{$value}" placeholder="my-store.myshopify.com" required>
+            <label for="shop_domain">Your store's Shopify address</label>
+            <input id="shop_domain" type="text" name="shop_domain" value="{$value}" placeholder="my-store" aria-describedby="shop_domain_hint" autocapitalize="none" autocomplete="off" spellcheck="false" autofocus required>
+            <p id="shop_domain_hint" class="hint">Find it in your browser's address bar in Shopify admin: admin.shopify.com/store/<strong>my-store</strong>. Enter my-store, or paste the whole link.</p>
             {$errorHtml}
             <button type="submit">Continue</button>
         </form>

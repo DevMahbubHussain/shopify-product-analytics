@@ -21,7 +21,7 @@ import {
 } from "../features/mcp/mcpErrors.server.ts";
 
 const NOT_FOUND = "This authorization request was not found for this store.";
-const EXPIRED = "This authorization request expired. Start the connection again from your AI client.";
+const EXPIRED = "This authorization request expired. Start the connection again from your AI app.";
 
 export type ConsentPageData =
   | { state: "invalid" }

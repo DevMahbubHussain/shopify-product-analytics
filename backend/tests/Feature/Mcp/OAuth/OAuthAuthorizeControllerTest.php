@@ -154,7 +154,7 @@ it('redirects non-S256 PKCE back to the client with invalid_request, state and i
     'plain code_challenge_method' => [['code_challenge_method' => 'plain']],
 ]);
 
-it('redirects a missing, mismatched or malformed resource back to the client with invalid_target', function (array $overrides): void {
+it('redirects an empty, mismatched or malformed resource back to the client with invalid_target', function (array $overrides): void {
     $client = createOAuthClient();
 
     assertClientErrorRedirect(
@@ -164,11 +164,20 @@ it('redirects a missing, mismatched or malformed resource back to the client wit
 
     expect(McpOAuthPendingAuthorization::query()->count())->toBe(0);
 })->with([
-    'missing resource' => [['resource' => null]],
     'empty resource' => [['resource' => '']],
     'wrong resource' => [['resource' => 'https://other.example.test/mcp']],
     'array resource' => [['resource' => ['https://mcp.example.test/mcp']]],
 ]);
+
+it('treats a missing resource as this MCP server, so clients that omit it can still connect', function (): void {
+    $client = createOAuthClient();
+
+    $this->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client, ['resource' => null])))
+        ->assertOk()
+        ->assertSee('name="pending_id"', false);
+
+    expect(McpOAuthPendingAuthorization::query()->sole()->resource)->toBe('https://mcp.example.test/mcp');
+});
 
 it('rejects unknown clients and unregistered redirect uris', function (array $overrides): void {
     $client = createOAuthClient();
@@ -332,3 +341,89 @@ it('replaces a malformed browser binding cookie with a fresh one', function (): 
     expect(strlen($binding))->toBe(64)
         ->and(McpOAuthPendingAuthorization::query()->firstOrFail()->matchesBrowserBinding($binding))->toBeTrue();
 });
+
+it('asks for the store in plain language', function (): void {
+    $client = createOAuthClient();
+
+    $this->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client)))
+        ->assertOk()
+        ->assertSee("Your store's Shopify address", false)
+        ->assertSee('admin.shopify.com/store/')
+        ->assertSee('<style>', false);
+});
+
+it('explains the difference when a store display name is entered', function (): void {
+    $client = createOAuthClient();
+
+    $this->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client)))->assertOk();
+    $pending = McpOAuthPendingAuthorization::query()->firstOrFail();
+
+    $response = $this->post('/oauth/authorize', ['pending_id' => $pending->id, 'shop_domain' => 'Product Analytics Demo'])
+        ->assertStatus(422)
+        ->assertSee('looks like your store', false)
+        ->assertSee('display name')
+        ->assertSee('value="Product Analytics Demo"', false);
+
+    expect($response->getCookie('mcp_oauth_store'))->toBeNull();
+
+    $this->postJson('/oauth/authorize', ['pending_id' => $pending->id, 'shop_domain' => 'Product Analytics Demo'])
+        ->assertStatus(422)
+        ->assertJsonPath('errors.shop_domain.0', fn (string $message): bool => str_contains($message, 'display name'));
+});
+
+it('remembers the store on this browser after a valid submission', function (): void {
+    $now = CarbonImmutable::parse('2026-12-03 10:00:00', 'UTC');
+    CarbonImmutable::setTestNow($now);
+    $client = createOAuthClient();
+
+    $this->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client)))->assertOk();
+    $pending = McpOAuthPendingAuthorization::query()->firstOrFail();
+
+    $response = $this->post('/oauth/authorize', [
+        'pending_id' => $pending->id,
+        'shop_domain' => 'https://admin.shopify.com/store/acme-oauth/apps/product-analytics',
+    ]);
+
+    $cookie = $response->getCookie('mcp_oauth_store');
+    expect($cookie)->not->toBeNull()
+        ->and($cookie->getValue())->toBe('acme-oauth')
+        ->and($cookie->isHttpOnly())->toBeTrue()
+        ->and($cookie->getSameSite())->toBe('lax')
+        ->and($cookie->getPath())->toBe('/oauth')
+        ->and($cookie->getExpiresTime())->toBe($now->addDays(365)->getTimestamp());
+});
+
+it('does not remember a store that was rejected', function (): void {
+    $client = createOAuthClient();
+
+    $this->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client)))->assertOk();
+    $pending = McpOAuthPendingAuthorization::query()->firstOrFail();
+
+    $response = $this->post('/oauth/authorize', ['pending_id' => $pending->id, 'shop_domain' => 'shop.example.com'])
+        ->assertStatus(422);
+
+    expect($response->getCookie('mcp_oauth_store'))->toBeNull();
+});
+
+it('pre-fills the remembered store on the next connection', function (): void {
+    $client = createOAuthClient();
+
+    $this->withCookie('mcp_oauth_store', 'acme-oauth')
+        ->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client)))
+        ->assertOk()
+        ->assertSee('name="shop_domain" value="acme-oauth"', false);
+});
+
+it('ignores a remembered store that is not a valid store name', function (string $value): void {
+    $client = createOAuthClient();
+
+    $this->withCookie('mcp_oauth_store', $value)
+        ->get('/oauth/authorize?'.http_build_query(validAuthorizeQuery($client)))
+        ->assertOk()
+        ->assertSee('name="shop_domain" value=""', false)
+        ->assertDontSee('<script>alert(1)</script>', false);
+})->with([
+    'markup' => ['"><script>alert(1)</script>'],
+    'other domain' => ['shop.example.com'],
+    'too long' => [str_repeat('a', 300)],
+]);

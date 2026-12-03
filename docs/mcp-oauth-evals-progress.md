@@ -1,7 +1,7 @@
 # MCP Phase 5 (OAuth + Evals) — Progress & Resume Point
 
-Working notes for Phase 5 branches (`mcp-oauth-evals`, then `mcp-oauth-consent`, both cut from `ai-mcp-base`). Last updated 2026-12-03.
-**Steps 16–35 merged (`5d23a07`); revocation R1–R11 + F1–F2 merged (`cd7f2f6`). Shopify app consent screen G1–G8 done on `mcp-oauth-consent` 2026-12-03 (gateway 298 passed; typecheck, lint, build clean; live dev-store flow verified). Next: eval suite (`McpEvalAgent`, 40–60 golden questions) and rewrite of doc 08.**
+Working notes for Phase 5 branches (`mcp-oauth-evals`, `mcp-oauth-consent`, then `mcp-merchant-onboarding`, all cut from `ai-mcp-base`). Last updated 2026-12-03.
+**Steps 16–35 merged (`5d23a07`); revocation R1–R11 + F1–F2 merged (`cd7f2f6`); consent screen G1–G8 merged (`aafea37`). Merchant onboarding M1–M12 done on `mcp-merchant-onboarding` 2026-12-03, uncommitted (backend 802 passed; gateway 309 passed; typecheck, lint, build clean; OAuth login from a coding agent verified live; dev-store look at the new pages pending). Next: live look, commit + merge, then per-client OAuth rate limits (§7 item 5) or the eval suite (`McpEvalAgent`, 40–60 golden questions) and rewrite of doc 08.**
 
 ---
 
@@ -148,6 +148,28 @@ Follow-ups: **F1 done** — migration `051949` `mcp_oauth_pending_shop_idx (shop
 | G7 | — | `docs/laravel-mcp/06_polaris_ui_architecture.md` | §2.4, new §3 consent screen, new §4 prompt library, §5/§6 updated |
 | G8 | — | doc 07 §8.1/§14, this file | |
 
+### Merchant onboarding (branch `mcp-merchant-onboarding`, 2026-12-03)
+
+Goal: merchants who are not developers can connect an AI app without help.
+
+| Step | Test | Code | Result |
+|---|---|---|---|
+| M1 | `tests/Feature/Mcp/OAuth/OAuthAuthorizeControllerTest.php` (+5, 7 cases) | `app/Http/Controllers/Mcp/OAuthAuthorizeController.php` | Store page in plain language with inline styles; `mcp_oauth_store` cookie remembers the store and pre-fills it; invalid cookie values ignored. Live probe on localhost |
+| M2 | — | `shopify-app/app/routes/app.mcp.tsx` | Connected AI apps first; numbered "How to connect" steps; tokens and JSON config in collapsed "Advanced: developer setup" |
+| M3 | — | `shopify-app/app/routes/app.mcp_.help.tsx` (new) | `/app/mcp/help`: steps, troubleshooting per real message, what an AI app can and cannot do |
+| M4 | — | `shopify-app/app/routes/app.mcp_.authorize.tsx` (+ `.server.ts` 410 text) | "AI app" wording; help link on every error state |
+| M5 | — | `docs/mcp-directory-listing.md` (new) (+ wording in `app.mcp_.prompts.tsx`, `app.mcp.server.ts`) | Readiness checklist for connector directories; found per-IP OAuth limits (§7 item 5) |
+| M6 | — | `docs/laravel-mcp/06_polaris_ui_architecture.md`, this file | Route table, page order, §2.3–2.5, §3.1 store page + cookie, §3.3 help links, new §5 help page, verification |
+| M7 | `OAuthAuthorizeControllerTest.php` (+1) | `OAuthAuthorizeController.php` | Label "Your store's Shopify address"; display-name input (inner spaces) gets its own message. Found live: a merchant typed the settings display name |
+| M8 | `features/mcp/aiAppSetup.test.ts` (11) | `features/mcp/aiAppSetup.ts` (new) | Per-app setup data: options, steps, copy values, generated commands, `reach`, `needsPublicLink`, `shellQuote`. Steps checked against each maker's docs; one editor left out (docs unverifiable) |
+| M9 | — | `routes/app.mcp.tsx` | "Which AI app do you use?" picker; steps from M8 |
+| M10 | — | `routes/app.mcp_.help.tsx` | One section per app; display-name and public-link troubleshooting; "Shopify address" wording |
+| M10b | — | `features/mcp/AiAppSteps.tsx` (new) + both pages | Shared steps component; duplicate markup removed |
+| M11 | `OAuthAuthorizeControllerTest.php` (resource cases) | `OAuthAuthorizeController.php` | Missing `resource` key defaults to `mcp.public_url`; empty, wrong and array values still `invalid_target`. Live probe: 200 / 302 / 302 |
+| M12 | — | doc 06 §2.5, §3.1, §5, §7; doc 07 §2, §7.2–7.3; `docs/mcp-directory-listing.md`; this file | Docs for M7–M11 |
+
+Decision 2026-12-03 (C3): AI app names are allowed only in merchant-facing strings in `features/mcp/aiAppSetup.ts` and its test; comments, docs and commits stay generic.
+
 ## 6. Verified Facts (C1) to Reuse
 
 - `Mcp::oauthRoutes()` — `vendor/laravel/mcp/src/Server/Registrar.php:128`: only `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, nested variants, and `POST oauth/register`.
@@ -168,3 +190,5 @@ Follow-ups: **F1 done** — migration `051949` `mcp_oauth_pending_shop_idx (shop
 2. Dashboard loaders never pass the store timezone, so dashboard "today" uses UTC (possible existing bug; not changed).
 3. `MCP_PUBLIC_URL` is required in root `.env` and `shopify-app/.env` (compose fails fast without it); local value `http://localhost:8000/mcp`.
 4. `backend/vendor/` is shared across branches; run `docker compose exec backend composer install` after switching branches.
+5. OAuth rate limits are per IP (`AppServiceProvider`, limiter `mcp-oauth`: register 10/min, token 60/min). A directory-listed AI app calls from shared server addresses for every merchant, so key `/oauth/token` and `/oauth/register` by `client_id` before applying for any listing (`docs/mcp-directory-listing.md` §4).
+6. Cloud-connected chat apps cannot reach a local link; testing them needs a public https tunnel (`docs/mcp-directory-listing.md` §2).
