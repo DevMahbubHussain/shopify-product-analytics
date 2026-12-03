@@ -3,6 +3,7 @@ import { BackendError } from "../lib/backend/backendClient.server.ts";
 import type {
   GeneratedMcpToken,
   McpAuditLogsResponse,
+  McpOAuthGrant,
   McpStatusResponse,
   McpToken,
 } from "../features/mcp/mcpClient.server.ts";
@@ -17,12 +18,15 @@ import {
   revokeMcpToken,
   withdrawMcpConsent,
 } from "../features/mcp/mcpClient.server.ts";
+import {
+  BACKEND_UNAVAILABLE,
+  backendErrorDescription,
+  REQUEST_REJECTED,
+  UNKNOWN_STAFF,
+  validStaffRef,
+} from "../features/mcp/mcpErrors.server.ts";
 
 export const AUDIT_LOGS_PER_PAGE = 25;
-const STAFF_REF_MAX_LENGTH = 64;
-const BACKEND_UNAVAILABLE = "The analytics service is unavailable. Try again shortly.";
-const REQUEST_REJECTED = "The request was rejected. Refresh the page and try again.";
-const UNKNOWN_STAFF = "Could not identify the signed-in staff member. Reload the app and try again.";
 
 export type McpLoadSection = "status" | "connections" | "auditLogs";
 
@@ -30,6 +34,7 @@ export interface McpPageData {
   shop: string;
   status: McpStatusResponse | null;
   tokens: McpToken[];
+  oauthGrants: McpOAuthGrant[];
   auditLogs: McpAuditLogsResponse;
   mcpEndpointUrl: string;
   loadErrors: McpLoadSection[];
@@ -98,7 +103,10 @@ export async function loadMcpData(
 
   const [status, connections, auditLogs] = await Promise.all([
     settle<McpStatusResponse | null>("status", getMcpStatus(backend, shop), null),
-    settle("connections", getMcpConnections(backend, shop), { tokens: [] as McpToken[] }),
+    settle("connections", getMcpConnections(backend, shop), {
+      tokens: [] as McpToken[],
+      oauth_grants: [] as McpOAuthGrant[],
+    }),
     settle(
       "auditLogs",
       getMcpAuditLogs(backend, shop, { page: params.page, per_page: AUDIT_LOGS_PER_PAGE }),
@@ -106,20 +114,20 @@ export async function loadMcpData(
     ),
   ]);
 
-  return { shop, status, tokens: connections.tokens, auditLogs, mcpEndpointUrl, loadErrors };
-}
-
-function validStaffRef(staffSub: string | undefined): string | null {
-  return staffSub && staffSub.length <= STAFF_REF_MAX_LENGTH ? staffSub : null;
+  return {
+    shop,
+    status,
+    tokens: connections.tokens,
+    oauthGrants: connections.oauth_grants,
+    auditLogs,
+    mcpEndpointUrl,
+    loadErrors,
+  };
 }
 
 function formString(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === "string" ? value.trim() : "";
-}
-
-function backendErrorBody(error: BackendError): string {
-  return error.message.replace(/^Backend S2S call failed \(\d+\): /, "");
 }
 
 function toUserError(error: unknown): string {
@@ -133,21 +141,7 @@ function toUserError(error: unknown): string {
     return BACKEND_UNAVAILABLE;
   }
 
-  try {
-    const parsed = JSON.parse(backendErrorBody(error)) as {
-      error_description?: unknown;
-      message?: unknown;
-    };
-    for (const candidate of [parsed.error_description, parsed.message]) {
-      if (typeof candidate === "string" && candidate !== "") {
-        return candidate;
-      }
-    }
-  } catch {
-    // Non-JSON body (proxy page, HTML): never shown to the merchant.
-  }
-
-  return REQUEST_REJECTED;
+  return backendErrorDescription(error) ?? REQUEST_REJECTED;
 }
 
 export async function handleMcpAction(
@@ -184,6 +178,18 @@ export async function handleMcpAction(
         }
         await revokeMcpToken(backend, shop, tokenId);
         return { success: true, message: "Token revoked successfully." };
+      }
+
+      case "revoke_oauth_grant": {
+        const grantId = formString(formData, "grantId");
+        if (!grantId) {
+          return { success: false, error: "Connection ID is required." };
+        }
+        await revokeMcpToken(backend, shop, grantId);
+        return {
+          success: true,
+          message: "Connection revoked. The AI client can no longer access your analytics.",
+        };
       }
 
       case "grant_consent": {

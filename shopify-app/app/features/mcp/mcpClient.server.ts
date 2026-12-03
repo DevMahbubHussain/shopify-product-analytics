@@ -55,8 +55,18 @@ export interface McpToken {
   created_at: string;
 }
 
+export interface McpOAuthGrant {
+  id: string;
+  client_name: string;
+  created_by_staff_ref: string;
+  scopes: string[];
+  created_at: string;
+  last_token_issued_at: string | null;
+}
+
 export interface McpConnectionsResponse {
   tokens: McpToken[];
+  oauth_grants: McpOAuthGrant[];
 }
 
 export interface GeneratedMcpToken extends Omit<McpToken, "last_used_at"> {
@@ -111,10 +121,12 @@ export async function getMcpConnections(
   backend: BackendClient,
   shopDomain: string,
 ): Promise<McpConnectionsResponse> {
-  return backend.getInternal<McpConnectionsResponse>(
+  const response = await backend.getInternal<Partial<McpConnectionsResponse>>(
     "/internal/v1/mcp/connections",
     shopDomain,
   );
+
+  return { tokens: response.tokens ?? [], oauth_grants: response.oauth_grants ?? [] };
 }
 
 export async function createMcpToken(

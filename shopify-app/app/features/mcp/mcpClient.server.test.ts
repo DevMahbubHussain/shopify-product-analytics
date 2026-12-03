@@ -82,6 +82,16 @@ describe("mcpClient server helpers", () => {
               created_at: "2026-11-24T10:00:00Z",
             },
           ],
+          oauth_grants: [
+            {
+              id: "0b6f3c1e-2a4d-4c8e-9f10-1234567890ab",
+              client_name: "Connector",
+              created_by_staff_ref: "116437778480",
+              scopes: ["mcp:use"],
+              created_at: "2026-12-03T10:41:00+00:00",
+              last_token_issued_at: "2026-12-03T10:42:00+00:00",
+            },
+          ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -94,6 +104,28 @@ describe("mcpClient server helpers", () => {
       assert.match(capturedUrl, /\/internal\/v1\/mcp\/connections$/);
       assert.equal(connections.tokens.length, 1);
       assert.equal(connections.tokens[0].name, "Claude Desktop");
+      assert.equal(connections.oauth_grants.length, 1);
+      assert.equal(connections.oauth_grants[0].client_name, "Connector");
+      assert.deepEqual(connections.oauth_grants[0].scopes, ["mcp:use"]);
+      assert.equal(connections.oauth_grants[0].last_token_issued_at, "2026-12-03T10:42:00+00:00");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("getMcpConnections treats a response without oauth_grants as having none", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ tokens: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof globalThis.fetch;
+
+    try {
+      const backend = new BackendClient({ baseUrl: "http://backend:8000", secret });
+      const connections = await getMcpConnections(backend, shop);
+
+      assert.deepEqual(connections, { tokens: [], oauth_grants: [] });
     } finally {
       globalThis.fetch = originalFetch;
     }

@@ -17,16 +17,17 @@ import { authenticate } from "../shopify.server.ts";
 import { backendClient } from "../lib/backend/backendClient.server.ts";
 import type { McpLoadSection } from "./app.mcp.server.ts";
 import { handleMcpAction, loadMcpData, parseAuditPage } from "./app.mcp.server.ts";
-import type { McpAuditLog, McpToken } from "../features/mcp/mcpClient.server.ts";
+import type { McpAuditLog, McpOAuthGrant, McpToken } from "../features/mcp/mcpClient.server.ts";
 
 const TOKEN_NAME_MAX_LENGTH = 100;
 const CREATE_MODAL_ID = "mcp-create-token-modal";
 const REVOKE_MODAL_ID = "mcp-revoke-token-modal";
+const REVOKE_GRANT_MODAL_ID = "mcp-revoke-oauth-modal";
 const WITHDRAW_MODAL_ID = "mcp-withdraw-modal";
 
 const SECTION_LABELS: Record<McpLoadSection, string> = {
   status: "plan and authorization status",
-  connections: "connection tokens",
+  connections: "connections",
   auditLogs: "audit trail",
 };
 
@@ -73,7 +74,7 @@ function SetupStep({ done, label }: { done: boolean; label: string }) {
 }
 
 export default function McpSettingsPage() {
-  const { status, tokens, auditLogs, mcpEndpointUrl, loadErrors } =
+  const { status, tokens, oauthGrants, auditLogs, mcpEndpointUrl, loadErrors } =
     useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
@@ -82,6 +83,7 @@ export default function McpSettingsPage() {
 
   const [tokenName, setTokenName] = useState("");
   const [revokeTarget, setRevokeTarget] = useState<McpToken | null>(null);
+  const [revokeGrantTarget, setRevokeGrantTarget] = useState<McpOAuthGrant | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const isSubmitting = navigation.state === "submitting";
@@ -89,7 +91,8 @@ export default function McpSettingsPage() {
   const canUseMcp = status?.plan.can_use_mcp ?? false;
   const hasConsent = status?.has_consent ?? false;
   const hasTokens = tokens.length > 0;
-  const setupComplete = canUseMcp && hasConsent && hasTokens;
+  const hasOAuthGrants = oauthGrants.length > 0;
+  const setupComplete = canUseMcp && hasConsent && (hasTokens || hasOAuthGrants);
   const canCreateToken = canUseMcp && hasConsent && !loadErrors.includes("connections");
 
   const runIntent = (intent: string, fields: Record<string, string> = {}) => {
@@ -203,6 +206,11 @@ export default function McpSettingsPage() {
             <s-text color="subdued">Active tokens</s-text>
             <s-text>{tokens.length}</s-text>
           </s-stack>
+
+          <s-stack gap="small-200">
+            <s-text color="subdued">Connected OAuth clients</s-text>
+            <s-text>{status?.counts.active_oauth_grants ?? oauthGrants.length}</s-text>
+          </s-stack>
         </s-stack>
       </s-section>
 
@@ -247,7 +255,10 @@ export default function McpSettingsPage() {
           <s-stack gap="small">
             <SetupStep done={canUseMcp} label="Subscribe to the Pro plan" />
             <SetupStep done={hasConsent} label="Authorize read-only data sharing" />
-            <SetupStep done={hasTokens} label="Create a connection token" />
+            <SetupStep
+              done={hasTokens || hasOAuthGrants}
+              label="Connect a client: sign in from the client, or create a connection token"
+            />
           </s-stack>
         </s-section>
       )}
@@ -301,6 +312,59 @@ export default function McpSettingsPage() {
                         command="--show"
                         disabled={isSubmitting}
                         onClick={() => setRevokeTarget(token)}
+                      >
+                        Revoke
+                      </s-button>
+                    </s-table-cell>
+                  </s-table-row>
+                ))}
+              </s-table-body>
+            </s-table>
+          )}
+        </s-stack>
+      </s-section>
+
+      {/* OAuth clients */}
+      <s-section>
+        <s-stack gap="base">
+          <SectionHeader heading="Connected AI clients" />
+
+          {!hasOAuthGrants ? (
+            <s-text color="subdued">
+              No AI clients connected by sign-in. Add the MCP server URL below to a client that
+              supports OAuth; it opens a page here so you can allow or deny it.
+            </s-text>
+          ) : (
+            <s-table>
+              <s-table-header-row>
+                <s-table-header>Client</s-table-header>
+                <s-table-header>Approved by</s-table-header>
+                <s-table-header>Connected</s-table-header>
+                <s-table-header>Last token issued</s-table-header>
+                <s-table-header />
+              </s-table-header-row>
+              <s-table-body>
+                {oauthGrants.map((grant) => (
+                  <s-table-row key={grant.id}>
+                    <s-table-cell>
+                      <s-stack direction="inline" gap="small-200" alignItems="center">
+                        <s-text>{grant.client_name}</s-text>
+                        <s-badge tone="info">OAuth</s-badge>
+                      </s-stack>
+                    </s-table-cell>
+                    <s-table-cell>{grant.created_by_staff_ref}</s-table-cell>
+                    <s-table-cell>{new Date(grant.created_at).toLocaleDateString()}</s-table-cell>
+                    <s-table-cell>
+                      {grant.last_token_issued_at ? formatDateTime(grant.last_token_issued_at) : "Never"}
+                    </s-table-cell>
+                    <s-table-cell>
+                      <s-button
+                        tone="critical"
+                        variant="tertiary"
+                        commandFor={REVOKE_GRANT_MODAL_ID}
+                        command="--show"
+                        disabled={isSubmitting}
+                        onClick={() => setRevokeGrantTarget(grant)}
                       >
                         Revoke
                       </s-button>
@@ -462,10 +526,38 @@ export default function McpSettingsPage() {
         </s-button>
       </s-modal>
 
+      <s-modal
+        id={REVOKE_GRANT_MODAL_ID}
+        heading="Disconnect client?"
+        onHide={() => setRevokeGrantTarget(null)}
+      >
+        <s-text>
+          <s-text type="strong">{revokeGrantTarget?.client_name ?? "This client"}</s-text> loses
+          access immediately, including any refresh it has stored. To use it again, connect it
+          from the client and allow it here.
+        </s-text>
+        <s-button
+          slot="primary-action"
+          tone="critical"
+          variant="primary"
+          commandFor={REVOKE_GRANT_MODAL_ID}
+          command="--hide"
+          disabled={!revokeGrantTarget || isSubmitting}
+          onClick={() =>
+            revokeGrantTarget && runIntent("revoke_oauth_grant", { grantId: revokeGrantTarget.id })
+          }
+        >
+          Disconnect
+        </s-button>
+        <s-button slot="secondary-actions" commandFor={REVOKE_GRANT_MODAL_ID} command="--hide">
+          Cancel
+        </s-button>
+      </s-modal>
+
       <s-modal id={WITHDRAW_MODAL_ID} heading="Withdraw authorization?">
         <s-text>
-          Every active connection token is revoked immediately. Clients lose access until you
-          authorize again and create new tokens.
+          Every connection token and every connected AI client is revoked immediately. Clients
+          lose access until you authorize again and reconnect them.
         </s-text>
         <s-button
           slot="primary-action"
