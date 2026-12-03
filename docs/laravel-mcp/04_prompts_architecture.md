@@ -6,7 +6,7 @@ This document details the architecture, design principles, protocol contracts, a
 
 ## 1. Architectural Philosophy & Design Principles
 
-In the Model Context Protocol (revision `2026-07-28`), **Prompts** provide pre-engineered, user-controlled workflow templates that AI clients (such as Claude Desktop, ChatGPT, or Cursor) can discover and invoke to execute complex multi-step analytical tasks.
+In the Model Context Protocol (revision `2026-07-28`), **Prompts** provide pre-engineered, user-controlled workflow templates that AI clients (desktop and web chat apps, code editors) can discover and invoke to execute complex multi-step analytical tasks.
 
 While **Tools** execute concrete operations against the database and **Resources** expose passive context streams, **Prompts** guide the AI client's reasoning process by specifying exact sequences of tool calls, temporal parameters, and synthesis guidelines.
 

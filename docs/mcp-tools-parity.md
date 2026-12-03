@@ -6,7 +6,7 @@ This document provides the technical delivery explainer for the **MCP Tools Pari
 
 ## 1. Feature Overview
 
-The `mcp-tools-parity` stream delivers autonomous, platform-neutral analytics query tools directly accessible to Model Context Protocol clients (e.g., Claude Desktop, ChatGPT, AI agents) with 100% exact cent-for-cent parity against the existing Laravel analytics REST endpoints.
+The `mcp-tools-parity` stream delivers autonomous, platform-neutral analytics query tools directly accessible to Model Context Protocol clients (e.g., desktop and web chat apps, AI agents) with 100% exact cent-for-cent parity against the existing Laravel analytics REST endpoints.
 
 ### Key Architectural Guarantees:
 - **Strict Read-Only & Idempotent Contract:** Every tool is declared as a `final class` and decorated with protocol-level hint annotations (`#[IsReadOnly]`, `#[IsIdempotent]`, `#[IsOpenWorld(false)]`), assuring AI clients that executions are non-destructive, repeatable, and safe.

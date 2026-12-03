@@ -1,7 +1,7 @@
 # MCP Phase 5 (OAuth + Evals) — Progress & Resume Point
 
 Working notes for Phase 5 branches (`mcp-oauth-evals`, `mcp-oauth-consent`, then `mcp-merchant-onboarding`, all cut from `ai-mcp-base`). Last updated 2026-12-03.
-**Steps 16–35 merged (`5d23a07`); revocation R1–R11 + F1–F2 merged (`cd7f2f6`); consent screen G1–G8 merged (`aafea37`). Merchant onboarding M1–M12 done on `mcp-merchant-onboarding` 2026-12-03, uncommitted (backend 802 passed; gateway 309 passed; typecheck, lint, build clean; OAuth login from a coding agent verified live; dev-store look at the new pages pending). Next: live look, commit + merge, then per-client OAuth rate limits (§7 item 5) or the eval suite (`McpEvalAgent`, 40–60 golden questions) and rewrite of doc 08.**
+**Steps 16–35 merged (`5d23a07`); revocation R1–R11 + F1–F2 merged (`cd7f2f6`); consent screen G1–G8 merged (`aafea37`). Merchant onboarding M1–M12 + T1–T2 merged (`d24cbc0`; backend 808 passed; gateway 309 passed). Live OAuth verified from a local coding agent and from a cloud chat app through a public tunnel. Next: per-client OAuth rate limits (§7 item 5) or the eval suite (`McpEvalAgent`, 40–60 golden questions).**
 
 ---
 
@@ -167,6 +167,10 @@ Goal: merchants who are not developers can connect an AI app without help.
 | M10b | — | `features/mcp/AiAppSteps.tsx` (new) + both pages | Shared steps component; duplicate markup removed |
 | M11 | `OAuthAuthorizeControllerTest.php` (resource cases) | `OAuthAuthorizeController.php` | Missing `resource` key defaults to `mcp.public_url`; empty, wrong and array values still `invalid_target`. Live probe: 200 / 302 / 302 |
 | M12 | — | doc 06 §2.5, §3.1, §5, §7; doc 07 §2, §7.2–7.3; `docs/mcp-directory-listing.md`; this file | Docs for M7–M11 |
+| T1 | `tests/Feature/Infrastructure/TrustedProxiesTest.php` (4) | `config/trustedproxy.php` (new) | `TRUSTED_PROXIES` read by Laravel's global `TrustProxies`; none trusted by default |
+| T2 | `tests/Feature/Infrastructure/HttpsUrlSchemeTest.php` (2) | `AppServiceProvider` | `URL::forceHttps()` when `APP_URL` is https: tunnels without `X-Forwarded-Proto` still give https OAuth URLs |
+| T3 | — | `phpunit.xml` | Pins `APP_URL`, `MCP_PUBLIC_URL`, `MCP_OAUTH_REDIRECT_DOMAINS`, `TRUSTED_PROXIES` so local `.env` changes cannot reach tests |
+| T4 | — | doc 07 §3.1.1, §6, §13; `docs/mcp-directory-listing.md` §2–3; `backend/.env.example`; doc 08 (generic provider wording); this file | Docs for T1–T3, live callback forms, live client results |
 
 Decision 2026-12-03 (C3): AI app names are allowed only in merchant-facing strings in `features/mcp/aiAppSetup.ts` and its test; comments, docs and commits stay generic.
 
@@ -191,4 +195,4 @@ Decision 2026-12-03 (C3): AI app names are allowed only in merchant-facing strin
 3. `MCP_PUBLIC_URL` is required in root `.env` and `shopify-app/.env` (compose fails fast without it); local value `http://localhost:8000/mcp`.
 4. `backend/vendor/` is shared across branches; run `docker compose exec backend composer install` after switching branches.
 5. OAuth rate limits are per IP (`AppServiceProvider`, limiter `mcp-oauth`: register 10/min, token 60/min). A directory-listed AI app calls from shared server addresses for every merchant, so key `/oauth/token` and `/oauth/register` by `client_id` before applying for any listing (`docs/mcp-directory-listing.md` §4).
-6. Cloud-connected chat apps cannot reach a local link; testing them needs a public https tunnel (`docs/mcp-directory-listing.md` §2).
+6. Cloud-connected chat apps cannot reach a local link; testing them needs a public https tunnel (doc 07 §3.1.1). Quick tunnels from one provider returned `429` on this machine; an SSH tunnel provider without `X-Forwarded-Proto` works since T2. The local `backend/.env` may still point at such a tunnel; restore `APP_URL`, `MCP_PUBLIC_URL`, `MCP_OAUTH_REDIRECT_DOMAINS` and remove `TRUSTED_PROXIES` when done.
