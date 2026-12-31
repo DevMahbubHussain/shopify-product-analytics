@@ -8,6 +8,10 @@ use App\Http\Controllers\Analytics\ProductPerformanceController;
 use App\Http\Controllers\Analytics\SalesTrendController;
 use App\Http\Controllers\Exports\ProductExportController;
 use App\Http\Controllers\Internal\IngestionController;
+use App\Http\Controllers\Internal\McpAuditLogController;
+use App\Http\Controllers\Internal\McpConsentController;
+use App\Http\Controllers\Internal\McpOAuthApprovalController;
+use App\Http\Controllers\Internal\McpTokenController;
 use App\Http\Controllers\Internal\SubscriptionStatusController;
 use App\Http\Controllers\Internal\SyncStatusController;
 use Illuminate\Http\JsonResponse;
@@ -27,13 +31,13 @@ $healthCheckHandler = function (): JsonResponse {
 
     try {
         DB::connection()->getPdo();
-    } catch (\Throwable) {
+    } catch (Throwable) {
         $dbOk = false;
     }
 
     try {
         Redis::connection()->ping();
-    } catch (\Throwable) {
+    } catch (Throwable) {
         $redisOk = false;
     }
 
@@ -92,10 +96,10 @@ Route::prefix('/internal/v1')->middleware('s2s')->group(
             '/ping', function (Request $request): JsonResponse {
                 return response()->json(
                     [
-                    'status' => 'ok',
-                    'message' => 'S2S handshake verified successfully.',
-                    'shop_domain' => $request->attributes->get('shop_domain'),
-                    'timestamp' => time(),
+                        'status' => 'ok',
+                        'message' => 'S2S handshake verified successfully.',
+                        'shop_domain' => $request->attributes->get('shop_domain'),
+                        'timestamp' => time(),
                     ]
                 );
             }
@@ -106,6 +110,28 @@ Route::prefix('/internal/v1')->middleware('s2s')->group(
         Route::prefix('sync')->controller(SyncStatusController::class)->group(
             function (): void {
                 Route::get('status', 'show');
+            }
+        );
+
+        Route::prefix('mcp')->group(
+            function (): void {
+                Route::get('status', [McpConsentController::class, 'status']);
+                Route::post('consent', [McpConsentController::class, 'grant']);
+                Route::delete('consent', [McpConsentController::class, 'withdraw']);
+
+                Route::get('connections', [McpTokenController::class, 'index']);
+                Route::post('tokens', [McpTokenController::class, 'store']);
+                Route::delete('connections/{id}', [McpTokenController::class, 'destroy'])->whereUuid('id');
+
+                Route::get('audit-logs', [McpAuditLogController::class, 'index']);
+
+                Route::prefix('oauth')->controller(McpOAuthApprovalController::class)->group(
+                    function (): void {
+                        Route::get('pending/{id}', 'show');
+                        Route::post('approve', 'approve');
+                        Route::post('deny', 'deny');
+                    }
+                );
             }
         );
 
